@@ -127,6 +127,32 @@ pub struct WpsRelocateResult {
     pub folder_id: String, pub new_target_path: String, pub freed_c_bytes: u64,
     pub moved_files: usize, pub duration_ms: u64, pub overview: WpsRelocationOverview,
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriveFitOption {
+    pub mount_point: String, pub target_root: String,
+    pub available_bytes: u64, pub total_bytes: u64, pub can_fit: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserFolderItem {
+    pub id: String, pub name: String, pub current_path: String, pub on_c_drive: bool,
+    pub size_bytes: u64, pub file_count: usize, pub onedrive_managed: bool, pub has_cloud_stubs: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserFoldersOverview {
+    pub any_on_c: bool, pub count_on_c: usize, pub total_c_bytes: u64, pub required_bytes: u64,
+    pub self_in_source: bool, pub onedrive_folders: Vec<String>, pub active_apps: Vec<String>,
+    pub drives: Vec<DriveFitOption>, pub folders: Vec<UserFolderItem>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserFoldersRelocateResult {
+    pub target_backup_root: String, pub migrated_folders: Vec<String>,
+    pub freed_c_bytes: u64, pub moved_files: usize, pub duration_ms: u64,
+    pub overview: UserFoldersOverview,
+}
 
 pub fn resolve_data_dir() -> (PathBuf, bool) {
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {

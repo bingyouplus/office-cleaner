@@ -63,6 +63,22 @@ export interface WpsRelocateResult {
   folderId: string; newTargetPath: string; freedCBytes: number;
   movedFiles: number; durationMs: number; overview: WpsRelocationOverview;
 }
+export interface DriveFitOption {
+  mountPoint: string; targetRoot: string; availableBytes: number; totalBytes: number; canFit: boolean;
+}
+export interface UserFolderItem {
+  id: string; name: string; currentPath: string; onCDrive: boolean;
+  sizeBytes: number; fileCount: number; onedriveManaged: boolean; hasCloudStubs: boolean;
+}
+export interface UserFoldersOverview {
+  anyOnC: boolean; countOnC: number; totalCBytes: number; requiredBytes: number;
+  selfInSource: boolean; onedriveFolders: string[]; activeApps: string[];
+  drives: DriveFitOption[]; folders: UserFolderItem[];
+}
+export interface UserFoldersRelocateResult {
+  targetBackupRoot: string; migratedFolders: string[]; freedCBytes: number;
+  movedFiles: number; durationMs: number; overview: UserFoldersOverview;
+}
 
 export const api = {
   getRulesCatalog: () => (isTauri() ? invoke<CleanRule[]>("get_rules_catalog") : Promise.resolve([])),
@@ -84,10 +100,10 @@ export const api = {
   scanLargeFiles: (minSizeMb: number, limit: number) => invoke<LargeFileEntry[]>("scan_large_files", { minSizeMb, limit }),
   getStorageAdvisors: () => invoke<OfficeStorageAdvisorItem[]>("get_storage_advisors"),
   getWpsRelocation: () => (isTauri() ? invoke<WpsRelocationOverview>("get_wps_relocation") : Promise.resolve<WpsRelocationOverview | null>(null)),
-  relocateWpsDir: (folderId: string, targetDrive: string) =>
-    invoke<WpsRelocateResult>("relocate_wps_dir", { folderId, targetDrive }),
-  repairWpsJunction: (folderId: string) =>
-    invoke<WpsRelocationOverview>("repair_wps_junction", { folderId }),
+  relocateWpsDir: (folderId: string, targetDrive: string) => invoke<WpsRelocateResult>("relocate_wps_dir", { folderId, targetDrive }),
+  repairWpsJunction: (folderId: string) => invoke<WpsRelocationOverview>("repair_wps_junction", { folderId }),
+  getUserFoldersStatus: () => (isTauri() ? invoke<UserFoldersOverview>("get_user_folders_status") : Promise.resolve<UserFoldersOverview | null>(null)),
+  relocateUserFolders: (targetDrive: string) => invoke<UserFoldersRelocateResult>("relocate_user_folders", { targetDrive }),
   openInExplorer: (path: string) => invoke<void>("open_in_explorer", { path }),
 };
 

@@ -54,7 +54,10 @@ pub fn remove_dir_fast(dir: &Path) -> Result<(), String> {
     let mut files = Vec::new();
     let mut dirs = Vec::new();
     for e in WalkDir::new(dir).follow_links(false).contents_first(true).into_iter().flatten() {
-        if e.file_type().is_file() || e.file_type().is_symlink() {
+        let is_reparse_dir = e.metadata().map_or(false, |m| m.is_dir() && is_reparse_or_dehydrated(&m));
+        if is_reparse_dir {
+            dirs.push(e.into_path());
+        } else if e.file_type().is_file() || e.file_type().is_symlink() {
             files.push(e.into_path());
         } else if e.file_type().is_dir() {
             dirs.push(e.into_path());

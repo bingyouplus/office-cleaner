@@ -1,5 +1,6 @@
 pub mod engine;
 pub mod models;
+pub mod profile_dirs;
 pub mod rules;
 pub mod scheduler;
 pub mod system;
@@ -113,6 +114,16 @@ async fn repair_wps_junction(folder_id: String) -> Result<WpsRelocationOverview,
     bg(move || wps::repair_broken_wps_junction(&folder_id)).await?
 }
 
+#[tauri::command]
+async fn get_user_folders_status() -> Result<UserFoldersOverview, String> {
+    bg(profile_dirs::inspect_user_folders).await
+}
+
+#[tauri::command]
+async fn relocate_user_folders(target_drive: String) -> Result<UserFoldersRelocateResult, String> {
+    bg(move || profile_dirs::relocate_all_user_folders(&target_drive)).await?
+}
+
 pub fn run_silent_scheduled_clean() { engine::run_headless_scheduled_clean(); }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -125,7 +136,8 @@ pub fn run() {
             get_app_config, update_app_config, get_schedule_info, save_schedule,
             repair_schedule_path, get_clean_history, scan_large_files,
             get_storage_advisors, open_in_explorer, get_wps_relocation,
-            relocate_wps_dir, repair_wps_junction,
+            relocate_wps_dir, repair_wps_junction, get_user_folders_status,
+            relocate_user_folders,
         ])
         .run(tauri::generate_context!())
         .expect("启动 OfficeClean 失败");
