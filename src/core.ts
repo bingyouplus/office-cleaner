@@ -1,0 +1,96 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+
+export type RiskLevel = "safe" | "caution" | "deep";
+export type RuleCategory = "cad" | "wps" | "office" | "comm_browser" | "system";
+export type ScheduleFrequency = "daily" | "weekly" | "monthly";
+
+export interface CleanRule {
+  id: string; name: string; category: RuleCategory; description: string; risk: RiskLevel;
+  defaultChecked: boolean; targetKind: "directory_scan" | "recycle_bin"; volatileCache: boolean;
+  pathPatterns: string[]; extensions: string[]; filenamePrefixes: string[];
+  minAgeDays: number; protectProcesses: string[]; safetyNote: string;
+}
+export interface ScannedFileItem { path: string; sizeBytes: number; modifiedTs: number; }
+export interface RuleScanResult {
+  rule: CleanRule; totalBytes: number; fileCount: number; sampleFiles: ScannedFileItem[];
+  activeProcesses: string[]; skippedLockedOrDenied: number;
+}
+export interface ScanSummary {
+  scannedAt: string; durationMs: number; totalReclaimableBytes: number; safeReclaimableBytes: number;
+  totalFileCount: number; runningAlerts: { appLabel: string; processName: string; advice: string }[];
+  results: RuleScanResult[];
+}
+export interface DiskSpaceInfo {
+  drive: string; totalBytes: number; availableBytes: number; usedBytes: number;
+  usedPercent: number; isPortableMode: boolean; currentExePath: string; dataDirPath: string;
+}
+export interface CleanReport {
+  finishedAt: string; durationMs: number; triggerMode: string; freedBytes: number;
+  deletedCount: number; skippedCount: number; skippedRunningRules: string[]; useRecycleBin: boolean;
+  details: { ruleId: string; ruleName: string; freedBytes: number; deletedCount: number; skippedCount: number }[];
+}
+export interface CleanActionResult { report: CleanReport; updatedSummary: ScanSummary | null; disk: DiskSpaceInfo; }
+export interface ScheduleConfig {
+  enabled: boolean; frequency: ScheduleFrequency; timeOfDay: string; dayOfPeriod: number;
+  runOnlyWhenIdle: boolean; useRecycleBin: boolean; selectedRuleIds: string[]; registeredExePath: string | null;
+}
+export interface ScheduleStatus {
+  config: ScheduleConfig; taskExistsInOs: boolean; pathDrifted: boolean; currentExePath: string; taskName: string;
+}
+export interface AppConfig {
+  useRecycleBin: boolean; globalRecentGuardHours: number; excludedPaths: string[];
+  customRuleAgeDays: Record<string, number>; schedule: ScheduleConfig;
+}
+export interface LargeFileEntry {
+  path: string; name: string; sizeBytes: number; modifiedTs: number; tag: string; advice: string;
+}
+export interface OfficeStorageAdvisorItem {
+  appName: string; path: string; sizeBytes: number; advice: string; exists: boolean;
+}
+
+export const api = {
+  getRulesCatalog: () => (isTauri() ? invoke<CleanRule[]>("get_rules_catalog") : Promise.resolve([])),
+  getDiskOverview: () => isTauri()
+    ? invoke<DiskSpaceInfo>("get_disk_overview")
+    : Promise.resolve<DiskSpaceInfo>({
+        drive: "C:\\", totalBytes: 274877906944, availableBytes: 30064771072, usedBytes: 244813135872,
+        usedPercent: 89.1, isPortableMode: true, currentExePath: "D:\\Tools\\OfficeClean.exe", dataDirPath: "C:\\OfficeClean",
+      }),
+  scanJunk: () => invoke<ScanSummary>("scan_junk"),
+  cleanSelected: (request: { ruleIds: string[]; useRecycleBin: boolean; ignoreRunningProcesses: boolean }) =>
+    invoke<CleanActionResult>("clean_selected", { request }),
+  getAppConfig: () => invoke<AppConfig>("get_app_config"),
+  updateAppConfig: (newConfig: AppConfig) => invoke<AppConfig>("update_app_config", { newConfig }),
+  getScheduleInfo: () => invoke<ScheduleStatus>("get_schedule_info"),
+  saveSchedule: (schedule: ScheduleConfig) => invoke<ScheduleStatus>("save_schedule", { schedule }),
+  repairSchedulePath: () => invoke<ScheduleStatus>("repair_schedule_path"),
+  getCleanHistory: () => (isTauri() ? invoke<CleanReport[]>("get_clean_history") : Promise.resolve([])),
+  scanLargeFiles: (minSizeMb: number, limit: number) => invoke<LargeFileEntry[]>("scan_large_files", { minSizeMb, limit }),
+  getStorageAdvisors: () => invoke<OfficeStorageAdvisorItem[]>("get_storage_advisors"),
+  openInExplorer: (path: string) => invoke<void>("open_in_explorer", { path }),
+};
+
+export function fmtBytes(b: number): string {
+  if (!b || b <= 0) return "0 B";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  const i = Math.min(Math.floor(Math.log(b) / Math.log(1024)), u.length - 1);
+  const v = b / Math.pow(1024, i);
+  return `${v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2)} ${u[i]}`;
+}
+export const fmtDate = (ts: number) => (ts ? new Date(ts * 1000).toISOString().slice(0, 10) : "-");
+
+export const CATEGORIES: Record<RuleCategory, { title: string; sub: string; order: number }> = {
+  cad: { title: "CAD 制图软件专项", sub: "AutoCAD / 中望 / 浩辰 临时交换碎片、组件缓存与超期快照", order: 1 },
+  wps: { title: "WPS Office 办公专项", sub: "WPS 运行缓存、内置网页与 14 天前旧自动备份瘦身", order: 2 },
+  office: { title: "Microsoft Office 专项", sub: "Word / Excel / PPT 加载项缓存、遥测日志与过期恢复文件", order: 3 },
+  comm_browser: { title: "办公沟通与多账号浏览器", sub: "Edge / Chrome 全 Profile 网页缓存及微信/企微/钉钉/飞书小程序缓存", order: 4 },
+  system: { title: "Windows 系统与显卡缓存", sub: "临时目录、崩溃转储 (*.dmp)、CAD 显卡着色器缓存与回收站", order: 5 },
+};
+
+export const RISKS: Record<RiskLevel, { label: string; cls: string; hint: string }> = {
+  safe: { label: "安全推荐", cls: "b-safe", hint: "纯缓存与过期垃圾，支持后台自动静默清理" },
+  caution: { label: "谨慎核实", cls: "b-warn", hint: "历史快照/备份或回收站，建议人工核实后勾选" },
+  deep: { label: "需管理员", cls: "b-deep", hint: "系统级缓存，需右键以管理员身份运行本程序" },
+};
+
+export const WEEKDAYS = [[1, "每周一"], [2, "每周二"], [3, "每周三"], [4, "每周四"], [5, "每周五（推荐）"], [6, "每周六"], [7, "每周日"]] as const;

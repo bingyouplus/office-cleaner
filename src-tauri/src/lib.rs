@@ -1,131 +1,115 @@
-pub mod cleaner;
-pub mod config;
+pub mod engine;
 pub mod models;
 pub mod rules;
 pub mod scheduler;
-pub mod scanner;
 pub mod system;
 
-use models::{
-    AppConfig, CleanReport, CleanRequest, CleanRule, DiskSpaceInfo, LargeFileEntry,
-    OfficeStorageAdvisorItem, ScanSummary, ScheduleConfig, ScheduleStatus,
-};
+use engine::ScanCache;
+use models::*;
+use serde::Serialize;
+use std::sync::{Arc, Mutex};
+use tauri::State;
 
-#[tauri::command]
-fn get_rules_catalog() -> Vec<CleanRule> {
-    rules::builtin_rules()
+#[derive(Default)]
+struct SharedScanState(Arc<Mutex<Option<ScanCache>>>);
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CleanActionResult {
+    report: CleanReport,
+    updated_summary: Option<ScanSummary>,
+    disk: DiskSpaceInfo,
+}
+
+async fn bg<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn get_disk_overview() -> Result<DiskSpaceInfo, String> {
-    tauri::async_runtime::spawn_blocking(system::get_c_drive_info)
-        .await
-        .map_err(|e| format!("获取磁盘信息失败: {e}"))
+fn get_rules_catalog() -> Vec<CleanRule> { rules::builtin_rules() }
+
+#[tauri::command]
+async fn get_disk_overview() -> Result<DiskSpaceInfo, String> { bg(system::get_c_drive_info).await }
+
+#[tauri::command]
+async fn scan_junk(state: State<'_, SharedScanState>) -> Result<ScanSummary, String> {
+    let arc = state.0.clone();
+    bg(move || {
+        let cache = engine::run_full_scan_cached(&models::load_config(), None);
+        let summary = cache.summary.clone();
+        if let Ok(mut g) = arc.lock() { *g = Some(cache); }
+        summary
+    }).await
 }
 
 #[tauri::command]
-async fn scan_junk() -> Result<ScanSummary, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let cfg = config::load_config();
-        scanner::run_full_scan(&cfg)
-    })
-    .await
-    .map_err(|e| format!("扫描任务异常: {e}"))
+async fn clean_selected(request: CleanRequest, state: State<'_, SharedScanState>) -> Result<CleanActionResult, String> {
+    let arc = state.0.clone();
+    bg(move || {
+        let mut cfg = models::load_config();
+        if cfg.use_recycle_bin != request.use_recycle_bin {
+            cfg.use_recycle_bin = request.use_recycle_bin;
+            let _ = models::save_config(&cfg);
+        }
+        let mut g = arc.lock().map_err(|_| "扫描缓存锁异常".to_string())?;
+        let (report, updated_summary) = engine::execute_clean_fast(&request, &cfg, "manual", g.as_mut());
+        drop(g);
+        Ok(CleanActionResult { report, updated_summary, disk: system::get_c_drive_info() })
+    }).await?
 }
 
 #[tauri::command]
-async fn clean_selected(request: CleanRequest) -> Result<CleanReport, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let cfg = config::load_config();
-        cleaner::execute_clean(&request, &cfg, "manual")
-    })
-    .await
-    .map_err(|e| format!("清理执行异常: {e}"))
-}
+fn get_app_config() -> AppConfig { models::load_config() }
 
 #[tauri::command]
-async fn get_app_config() -> Result<AppConfig, String> {
-    Ok(config::load_config())
-}
-
-#[tauri::command]
-async fn update_app_config(new_config: AppConfig) -> Result<AppConfig, String> {
-    config::save_config(&new_config)?;
+fn update_app_config(new_config: AppConfig, state: State<'_, SharedScanState>) -> Result<AppConfig, String> {
+    models::save_config(&new_config)?;
+    if let Ok(mut g) = state.0.lock() { *g = None; }
     Ok(new_config)
 }
 
 #[tauri::command]
-async fn get_schedule_info() -> Result<ScheduleStatus, String> {
-    tauri::async_runtime::spawn_blocking(scheduler::get_schedule_status)
-        .await
-        .map_err(|e| format!("读取定时任务状态失败: {e}"))
-}
+async fn get_schedule_info() -> Result<ScheduleStatus, String> { bg(scheduler::get_schedule_status).await }
 
 #[tauri::command]
 async fn save_schedule(schedule: ScheduleConfig) -> Result<ScheduleStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || scheduler::apply_schedule_config(schedule))
-        .await
-        .map_err(|e| format!("保存定时任务异常: {e}"))?
+    bg(move || scheduler::apply_schedule_config(schedule)).await?
 }
 
 #[tauri::command]
 async fn repair_schedule_path() -> Result<ScheduleStatus, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let cfg = config::load_config();
-        scheduler::apply_schedule_config(cfg.schedule)
-    })
-    .await
-    .map_err(|e| format!("修复定时任务路径失败: {e}"))?
+    bg(|| scheduler::apply_schedule_config(models::load_config().schedule)).await?
 }
 
 #[tauri::command]
-async fn get_clean_history() -> Result<Vec<CleanReport>, String> {
-    Ok(config::load_history())
-}
+fn get_clean_history() -> Vec<CleanReport> { models::load_history() }
 
 #[tauri::command]
 async fn scan_large_files(min_size_mb: u64, limit: usize) -> Result<Vec<LargeFileEntry>, String> {
-    tauri::async_runtime::spawn_blocking(move || scanner::scan_c_large_files(min_size_mb, limit))
-        .await
-        .map_err(|e| format!("扫描大文件异常: {e}"))
+    bg(move || engine::scan_c_large_files(min_size_mb, limit)).await
 }
 
 #[tauri::command]
 async fn get_storage_advisors() -> Result<Vec<OfficeStorageAdvisorItem>, String> {
-    tauri::async_runtime::spawn_blocking(system::inspect_office_storage_advisors)
-        .await
-        .map_err(|e| format!("空间迁移诊断异常: {e}"))
+    bg(system::inspect_office_storage_advisors).await
 }
 
 #[tauri::command]
-fn open_in_explorer(path: String) -> Result<(), String> {
-    system::reveal_in_explorer(&path)
-}
+fn open_in_explorer(path: String) -> Result<(), String> { system::reveal_in_explorer(&path) }
 
-/// 供 `main.rs` 识别 `--silent-clean` 参数时直接调用的无窗口静默清理逻辑
-pub fn run_silent_scheduled_clean() {
-    cleaner::run_headless_scheduled_clean();
-}
+pub fn run_silent_scheduled_clean() { engine::run_headless_scheduled_clean(); }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(SharedScanState::default())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
-            get_rules_catalog,
-            get_disk_overview,
-            scan_junk,
-            clean_selected,
-            get_app_config,
-            update_app_config,
-            get_schedule_info,
-            save_schedule,
-            repair_schedule_path,
-            get_clean_history,
-            scan_large_files,
-            get_storage_advisors,
-            open_in_explorer,
+            get_rules_catalog, get_disk_overview, scan_junk, clean_selected,
+            get_app_config, update_app_config, get_schedule_info, save_schedule,
+            repair_schedule_path, get_clean_history, scan_large_files,
+            get_storage_advisors, open_in_explorer,
         ])
         .run(tauri::generate_context!())
-        .expect("启动 OfficeClean 应用程序失败");
+        .expect("启动 OfficeClean 失败");
 }
