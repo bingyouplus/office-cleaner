@@ -51,6 +51,7 @@ export interface TargetDriveOption { mountPoint: string; availableBytes: number;
 export interface WpsFolderStatus {
   id: string; kind: "cloud_sync" | "local_backup" | string; title: string; path: string;
   cDriveBytes: number; fileCount: number; alreadyMigrated: boolean;
+  targetBroken: boolean; hasCloudStubs: boolean;
   migratedTarget: string | null; manualGuide: string;
 }
 export interface WpsRelocationOverview {
@@ -85,6 +86,8 @@ export const api = {
   getWpsRelocation: () => (isTauri() ? invoke<WpsRelocationOverview>("get_wps_relocation") : Promise.resolve<WpsRelocationOverview | null>(null)),
   relocateWpsDir: (folderId: string, targetDrive: string) =>
     invoke<WpsRelocateResult>("relocate_wps_dir", { folderId, targetDrive }),
+  repairWpsJunction: (folderId: string) =>
+    invoke<WpsRelocationOverview>("repair_wps_junction", { folderId }),
   openInExplorer: (path: string) => invoke<void>("open_in_explorer", { path }),
 };
 

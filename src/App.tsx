@@ -21,20 +21,16 @@ export const App: React.FC = () => {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [useTrash, setUseTrash] = useState(true);
   const [ignoreBusy, setIgnoreBusy] = useState(false);
-
-  const [scanning, setScanning] = useState(false);
-  const [cleaning, setCleaning] = useState(false);
+  const [busy, setBusy] = useState<"" | "scan" | "clean" | "sched" | "large">("");
   const [lastReport, setLastReport] = useState<CleanReport | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   const [schedStatus, setSchedStatus] = useState<ScheduleStatus | null>(null);
   const [draftSched, setDraftSched] = useState<ScheduleConfig | null>(null);
   const [schedMsg, setSchedMsg] = useState<string | null>(null);
-  const [savingSched, setSavingSched] = useState(false);
 
-  // WPS 专项检测与一键搬家状态
   const [wpsInfo, setWpsInfo] = useState<WpsRelocationOverview | null>(null);
-  const [targetDrive, setTargetDrive] = useState<string>("");
+  const [targetDrive, setTargetDrive] = useState("");
   const [migratingId, setMigratingId] = useState<string | null>(null);
   const [wpsMsg, setWpsMsg] = useState<string | null>(null);
   const [hideWpsAlert, setHideWpsAlert] = useState(false);
@@ -42,8 +38,6 @@ export const App: React.FC = () => {
   const [advisors, setAdvisors] = useState<OfficeStorageAdvisorItem[]>([]);
   const [largeFiles, setLargeFiles] = useState<LargeFileEntry[]>([]);
   const [minMb, setMinMb] = useState(100);
-  const [scanningLarge, setScanningLarge] = useState(false);
-
   const [history, setHistory] = useState<CleanReport[]>([]);
   const [cfg, setCfg] = useState<AppConfig | null>(null);
   const [exInput, setExInput] = useState("");
@@ -52,64 +46,52 @@ export const App: React.FC = () => {
     const info = await api.getWpsRelocation();
     if (info) {
       setWpsInfo(info);
-      if (!targetDrive && info.targetDrives.length > 0) {
-        setTargetDrive(info.targetDrives[0].mountPoint);
-      }
+      setTargetDrive((prev) => prev || info.targetDrives[0]?.mountPoint || "");
     }
   };
 
   useEffect(() => {
     (async () => {
       try {
-        const [d, rules, hist] = await Promise.all([
-          api.getDiskOverview(), api.getRulesCatalog(), api.getCleanHistory(),
-        ]);
-        setDisk(d);
-        setCatalog(rules);
-        setHistory(hist);
+        const [d, rules, hist] = await Promise.all([api.getDiskOverview(), api.getRulesCatalog(), api.getCleanHistory()]);
+        setDisk(d); setCatalog(rules); setHistory(hist);
         setSelected(new Set(rules.filter((r) => r.defaultChecked).map((r) => r.id)));
         try {
           const [c, sc] = await Promise.all([api.getAppConfig(), api.getScheduleInfo()]);
-          setCfg(c);
-          setUseTrash(c.useRecycleBin);
-          setSchedStatus(sc);
-          setDraftSched(sc.config);
+          setCfg(c); setUseTrash(c.useRecycleBin); setSchedStatus(sc); setDraftSched(sc.config);
           await refreshWps();
-        } catch { /* browser preview */ }
+        } catch { /* web preview */ }
       } catch (e) { setErr(String(e)); }
     })();
   }, []);
 
   useEffect(() => {
-    if (tab === "advisor") {
-      if (advisors.length === 0) api.getStorageAdvisors().then(setAdvisors).catch((e) => setErr(String(e)));
-      void refreshWps();
+    if (tab === "advisor" && !advisors.length) {
+      api.getStorageAdvisors().then(setAdvisors).catch((e) => setErr(String(e)));
     }
-  }, [tab]);
+  }, [tab, advisors.length]);
 
   const onScan = async () => {
-    setErr(null); setLastReport(null); setScanning(true);
+    setErr(null); setLastReport(null); setBusy("scan");
     try {
       const [s, d] = await Promise.all([api.scanJunk(), api.getDiskOverview()]);
       setSummary(s); setDisk(d);
       setSelected(new Set(s.results.filter((r) => r.rule.defaultChecked && r.totalBytes > 0).map((r) => r.rule.id)));
       void refreshWps();
     } catch (e) { setErr(`扫描失败：${String(e)}`); }
-    finally { setScanning(false); }
+    finally { setBusy(""); }
   };
 
   const onClean = async () => {
     if (!selected.size) return;
-    setErr(null); setCleaning(true);
+    setErr(null); setBusy("clean");
     try {
-      const res = await api.cleanSelected({
-        ruleIds: Array.from(selected), useRecycleBin: useTrash, ignoreRunningProcesses: ignoreBusy,
-      });
+      const res = await api.cleanSelected({ ruleIds: Array.from(selected), useRecycleBin: useTrash, ignoreRunningProcesses: ignoreBusy });
       setLastReport(res.report); setDisk(res.disk);
       if (res.updatedSummary) setSummary(res.updatedSummary);
       setHistory(await api.getCleanHistory());
     } catch (e) { setErr(`清理出错：${String(e)}`); }
-    finally { setCleaning(false); }
+    finally { setBusy(""); }
   };
 
   const onRelocateWps = async (folderId: string) => {
@@ -118,15 +100,15 @@ export const App: React.FC = () => {
     try {
       const res = await api.relocateWpsDir(folderId, targetDrive);
       setWpsInfo(res.overview);
-      setWpsMsg(`无损搬迁完成（耗时 ${(res.durationMs / 1000).toFixed(1)}s）！已将 ${res.movedFiles} 个文件迁移至 ${res.newTargetPath}，为 C 盘腾出 ${fmtBytes(res.freedCBytes)}！`);
+      setWpsMsg(`无损搬迁完成（耗时 ${(res.durationMs / 1000).toFixed(1)}s）！已8核并行迁移 ${res.movedFiles} 个文件至 ${res.newTargetPath}，腾出 C 盘 ${fmtBytes(res.freedCBytes)}！`);
       const [d, hist] = await Promise.all([api.getDiskOverview(), api.getCleanHistory()]);
       setDisk(d); setHistory(hist);
-    } catch (e) { setErr(`WPS 目录搬迁中止：${String(e)}`); }
+    } catch (e) { setErr(`WPS 搬迁中止：${String(e)}`); }
     finally { setMigratingId(null); }
   };
 
   const toggleSet = (setter: React.Dispatch<React.SetStateAction<Set<string>>>, id: string) =>
-    setter((prev) => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
+    setter((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n; });
 
   const selectedBytes = useMemo(
     () => (summary ? summary.results.filter((r) => selected.has(r.rule.id)).reduce((s, r) => s + r.totalBytes, 0) : 0),
@@ -135,30 +117,14 @@ export const App: React.FC = () => {
   const totalFreed = useMemo(() => history.reduce((s, h) => s + h.freedBytes, 0), [history]);
 
   const grouped = useMemo(() => {
-    const base: RuleScanResult[] = summary
-      ? summary.results
+    const base: RuleScanResult[] = summary ? summary.results
       : catalog.map((rule) => ({ rule, totalBytes: 0, fileCount: 0, sampleFiles: [], activeProcesses: [], skippedLockedOrDenied: 0 }));
     const m = new Map<RuleCategory, RuleScanResult[]>();
-    base.forEach((item) => m.set(item.rule.category, [...(m.get(item.rule.category) ?? []), item]));
+    base.forEach((it) => m.set(it.rule.category, [...(m.get(it.rule.category) ?? []), it]));
     return Array.from(m.entries()).sort((a, b) => CATEGORIES[a[0]].order - CATEGORIES[b[0]].order);
   }, [summary, catalog]);
 
-  const onSaveSchedule = async () => {
-    if (!draftSched) return;
-    setSavingSched(true); setSchedMsg(null); setErr(null);
-    try {
-      const st = await api.saveSchedule(draftSched);
-      setSchedStatus(st); setDraftSched(st.config);
-      setSchedMsg(st.config.enabled ? "已写入 Windows 任务计划程序（平时 0 内存驻留，后台空闲 I/O 执行）！" : "已关闭并移除定时任务。");
-    } catch (e) { setErr(`保存定时任务失败：${String(e)}`); }
-    finally { setSavingSched(false); }
-  };
-
-  const updateExclusions = async (nextPaths: string[]) => {
-    if (!cfg) return;
-    setCfg(await api.updateAppConfig({ ...cfg, excludedPaths: nextPaths }));
-  };
-
+  const updateExclusions = async (next: string[]) => { if (cfg) setCfg(await api.updateAppConfig({ ...cfg, excludedPaths: next })); };
   const barCls = !disk ? "f-ok" : disk.usedPercent >= 88 ? "f-err" : disk.usedPercent >= 75 ? "f-warn" : "f-ok";
 
   return (
@@ -166,10 +132,7 @@ export const App: React.FC = () => {
       <aside className="sidebar">
         <div className="brand">
           <div className="brand-ico"><Sparkles size={19} /></div>
-          <div>
-            <div style={{ fontWeight: 700, fontSize: 15 }}>办公清道夫</div>
-            <div className="xs">CAD · WPS · Office 专版</div>
-          </div>
+          <div><div style={{ fontWeight: 700, fontSize: 15 }}>办公清道夫</div><div className="xs">CAD · WPS · Office 专版</div></div>
         </div>
         <nav className="nav">
           {([
@@ -210,42 +173,33 @@ export const App: React.FC = () => {
             </div>
           </div>
           {tab === "clean" && (
-            <button className="btn btn-p" onClick={onScan} disabled={scanning || cleaning}>
-              <RefreshCw size={15} className={scanning ? "spin" : ""} />
-              <span>{scanning ? "多核扫描中..." : "极速扫描办公垃圾"}</span>
+            <button className="btn btn-p" onClick={onScan} disabled={busy !== ""}>
+              <RefreshCw size={15} className={busy === "scan" ? "spin" : ""} />
+              <span>{busy === "scan" ? "多核扫描中..." : "极速扫描办公垃圾"}</span>
             </button>
           )}
         </section>
 
-        {/* 首页主动检测 WPS 云同步与备份大户搬迁提醒横幅 */}
         {tab === "clean" && wpsInfo?.shouldAlert && !hideWpsAlert && (
           <div className="banner bn-warn">
             <div style={{ flex: 1 }}>
-              <div className="row">
-                <ArrowRightLeft size={16} />
-                <b>发现 WPS 云同步与自动备份正在吞噬 C 盘 {fmtBytes(wpsInfo.totalCBytes)} 空间！</b>
-              </div>
+              <div className="row"><ArrowRightLeft size={16} /><b>发现 WPS 云同步与自动备份正在占用 C 盘 {fmtBytes(wpsInfo.totalCBytes)} 空间！</b></div>
               <div className="sub" style={{ marginTop: 2, color: "#92400e" }}>
-                WPS 默认把「云文档同步缓存」和「历史备份库」存放在 C 盘隐藏目录，仅清缓存过几天又会涨满。
-                {wpsInfo.targetDrives[0]
-                  ? `检测到本机 ${wpsInfo.targetDrives[0].mountPoint} 可用 ${fmtBytes(wpsInfo.targetDrives[0].availableBytes)}，可一键无损搬迁释放 C 盘。`
-                  : "可前往查看详细占用与瘦身设置。"}
+                WPS 默认把云文档缓存与历史备份存在 C 盘隐藏目录。
+                {wpsInfo.targetDrives[0] ? `检测到 ${wpsInfo.targetDrives[0].mountPoint} 可用 ${fmtBytes(wpsInfo.targetDrives[0].availableBytes)}，支持一键8核无损搬迁释放 C 盘。` : "可前往查看瘦身详情。"}
               </div>
             </div>
             <div className="row" style={{ flexShrink: 0 }}>
               <button className="btn btn-p btn-s" onClick={() => setTab("advisor")}>前往一键搬迁</button>
-              <button className="btn btn-o btn-s" onClick={() => setHideWpsAlert(true)}>暂不提醒</button>
+              <button className="btn btn-o btn-s" onClick={() => setHideWpsAlert(true)}>忽略</button>
             </div>
           </div>
         )}
 
         {schedStatus?.pathDrifted && (
           <div className="banner bn-warn">
-            <div className="row"><Wrench size={17} /><span><b>检测到单文件路径变动：</b>定时任务绑定的旧路径已失效，请一键同步最新位置。</span></div>
-            <button className="btn btn-o btn-s" onClick={async () => {
-              const st = await api.repairSchedulePath();
-              setSchedStatus(st); setDraftSched(st.config);
-            }}>一键修复路径</button>
+            <div className="row"><Wrench size={17} /><span><b>检测到单文件路径变动：</b>定时任务绑定的旧路径已失效，请一键同步。</span></div>
+            <button className="btn btn-o btn-s" onClick={async () => { const st = await api.repairSchedulePath(); setSchedStatus(st); setDraftSched(st.config); }}>一键修复路径</button>
           </div>
         )}
 
@@ -265,7 +219,7 @@ export const App: React.FC = () => {
                   {summary.runningAlerts.map((a) => <div key={a.processName} className="sub">• <b>{a.appLabel}</b>：{a.advice}</div>)}
                   <label className="row sub" style={{ cursor: "pointer" }}>
                     <input type="checkbox" className="chk" checked={ignoreBusy} onChange={(e) => setIgnoreBusy(e.target.checked)} />
-                    <span>仍清理上述运行中软件未被锁定的历史旧缓存</span>
+                    <span>仍清理上述软件未被锁定的历史旧缓存</span>
                   </label>
                 </div>
               </div>
@@ -273,14 +227,7 @@ export const App: React.FC = () => {
 
             {lastReport && (
               <div className="banner bn-ok">
-                <div className="row">
-                  <CheckCircle2 size={19} />
-                  <span>
-                    <b>清理完成（耗时 {lastReport.durationMs} ms）！共释放 {fmtBytes(lastReport.freedBytes)}</b>
-                    （处理 {lastReport.deletedCount} 项
-                    {lastReport.skippedRunningRules.length > 0 && `；自动避让：${lastReport.skippedRunningRules.join("、")}`}）
-                  </span>
-                </div>
+                <div className="row"><CheckCircle2 size={19} /><span><b>清理完成（耗时 {lastReport.durationMs} ms）！共释放 {fmtBytes(lastReport.freedBytes)}</b>（处理 {lastReport.deletedCount} 项{lastReport.skippedRunningRules.length > 0 && `；自动避让：${lastReport.skippedRunningRules.join("、")}`}）</span></div>
               </div>
             )}
 
@@ -317,8 +264,7 @@ export const App: React.FC = () => {
                             <div className="xs">{summary ? `${fileCount} 项` : "未扫描"}</div>
                             {sampleFiles.length > 0 && (
                               <button className="btn btn-o btn-s" style={{ marginTop: 5 }} onClick={() => toggleSet(setExpanded, rule.id)}>
-                                <span>{isExp ? "收起" : "预览"}</span>
-                                {isExp ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                                <span>{isExp ? "收起" : "预览"}</span>{isExp ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
                               </button>
                             )}
                           </div>
@@ -330,9 +276,7 @@ export const App: React.FC = () => {
                                 <span className="mono">{f.path}</span>
                                 <div className="row" style={{ flexShrink: 0 }}>
                                   <b>{fmtBytes(f.sizeBytes)}</b>
-                                  {rule.targetKind !== "recycle_bin" && (
-                                    <button className="btn btn-o btn-s" onClick={() => api.openInExplorer(f.path)}>定位</button>
-                                  )}
+                                  {rule.targetKind !== "recycle_bin" && <button className="btn btn-o btn-s" onClick={() => api.openInExplorer(f.path)}>定位</button>}
                                 </div>
                               </div>
                             ))}
@@ -352,8 +296,8 @@ export const App: React.FC = () => {
               </label>
               <div className="row">
                 <span>已选释放：<b style={{ fontSize: 16, color: "var(--ok)" }}>{fmtBytes(selectedBytes)}</b></span>
-                <button className="btn btn-ok" disabled={!summary || !selected.size || !selectedBytes || cleaning || scanning} onClick={onClean}>
-                  <Trash2 size={15} /><span>{cleaning ? "极速清理中..." : "立即安全清理"}</span>
+                <button className="btn btn-ok" disabled={!summary || !selected.size || !selectedBytes || busy !== ""} onClick={onClean}>
+                  <Trash2 size={15} /><span>{busy === "clean" ? "极速清理中..." : "立即安全清理"}</span>
                 </button>
               </div>
             </div>
@@ -365,11 +309,9 @@ export const App: React.FC = () => {
             <div className="row-sb">
               <div>
                 <b style={{ fontSize: 15.5 }}>Windows 定期无感自动清理设置</b>
-                <div className="sub">对接系统任务计划程序，<b>0 常驻内存 + NT 内核空闲级磁盘 I/O</b>；运行 CAD/WPS/Office 时自动避让，关机错过时间开机自动补执行。</div>
+                <div className="sub">对接系统任务计划程序，<b>0 常驻内存 + NT 内核空闲级磁盘 I/O</b>；运行 CAD/WPS/Office 时自动避让，错过时间开机自动补执行。</div>
               </div>
-              <span className={`badge ${schedStatus?.taskExistsInOs ? "b-safe" : "b-gray"}`}>
-                {schedStatus?.taskExistsInOs ? "计划任务已激活" : "未开启"}
-              </span>
+              <span className={`badge ${schedStatus?.taskExistsInOs ? "b-safe" : "b-gray"}`}>{schedStatus?.taskExistsInOs ? "计划任务已激活" : "未开启"}</span>
             </div>
             {schedMsg && <div className="banner bn-ok">{schedMsg}</div>}
             <div className="item-box col">
@@ -406,26 +348,19 @@ export const App: React.FC = () => {
                 </div>
               </div>
               <div className="row" style={{ gap: 20, marginTop: 4 }}>
-                <label className="row sub" style={{ cursor: "pointer" }}>
-                  <input type="checkbox" className="chk" checked={draftSched.useRecycleBin} onChange={(e) => setDraftSched({ ...draftSched, useRecycleBin: e.target.checked })} />
-                  <span>非纯缓存临时文件移入回收站</span>
-                </label>
-                <label className="row sub" style={{ cursor: "pointer" }}>
-                  <input type="checkbox" className="chk" checked={draftSched.runOnlyWhenIdle} onChange={(e) => setDraftSched({ ...draftSched, runOnlyWhenIdle: e.target.checked })} />
-                  <span>仅当电脑空闲时触发</span>
-                </label>
+                <label className="row sub" style={{ cursor: "pointer" }}><input type="checkbox" className="chk" checked={draftSched.useRecycleBin} onChange={(e) => setDraftSched({ ...draftSched, useRecycleBin: e.target.checked })} /><span>非纯缓存临时文件移入回收站</span></label>
+                <label className="row sub" style={{ cursor: "pointer" }}><input type="checkbox" className="chk" checked={draftSched.runOnlyWhenIdle} onChange={(e) => setDraftSched({ ...draftSched, runOnlyWhenIdle: e.target.checked })} /><span>仅当电脑空闲时触发</span></label>
               </div>
             </div>
             <div>
-              <b>自动清理规则范围（仅开放「安全推荐」级别，严防后台误删历史备份）：</b>
+              <b>自动清理规则范围（仅开放「安全推荐」级别）：</b>
               <div className="grid-rules">
                 {catalog.filter((r) => r.risk === "safe").map((r) => {
                   const on = draftSched.selectedRuleIds.includes(r.id);
                   return (
                     <label key={r.id} className="item-box row" style={{ background: "#fff", cursor: "pointer" }}>
                       <input type="checkbox" className="chk" checked={on} onChange={() => setDraftSched({
-                        ...draftSched,
-                        selectedRuleIds: on ? draftSched.selectedRuleIds.filter((x) => x !== r.id) : [...draftSched.selectedRuleIds, r.id],
+                        ...draftSched, selectedRuleIds: on ? draftSched.selectedRuleIds.filter((x) => x !== r.id) : [...draftSched.selectedRuleIds, r.id],
                       })} />
                       <span className="sub" style={{ color: "var(--tx)" }}>{r.name}</span>
                     </label>
@@ -435,8 +370,16 @@ export const App: React.FC = () => {
             </div>
             <div className="row-sb" style={{ marginTop: 6 }}>
               <span className="xs">绑定程序：<span className="mono">{schedStatus?.currentExePath || "-"}</span></span>
-              <button className="btn btn-p" onClick={onSaveSchedule} disabled={savingSched}>
-                <CalendarClock size={15} /><span>{savingSched ? "正在同步..." : "保存并同步计划任务"}</span>
+              <button className="btn btn-p" disabled={busy === "sched"} onClick={async () => {
+                setBusy("sched"); setSchedMsg(null); setErr(null);
+                try {
+                  const st = await api.saveSchedule(draftSched);
+                  setSchedStatus(st); setDraftSched(st.config);
+                  setSchedMsg(st.config.enabled ? "已同步至 Windows 任务计划程序！" : "已关闭并移除定时任务。");
+                } catch (e) { setErr(`保存失败：${String(e)}`); }
+                finally { setBusy(""); }
+              }}>
+                <CalendarClock size={15} /><span>{busy === "sched" ? "正在同步..." : "保存并同步计划任务"}</span>
               </button>
             </div>
           </section>
@@ -444,147 +387,113 @@ export const App: React.FC = () => {
 
         {tab === "advisor" && (
           <>
-            {/* WPS 云同步与本地备份专项检测 + 一键无损目录联接搬家面板 */}
             <section className="card col">
               <div className="row-sb">
                 <div>
                   <div className="row">
                     <ArrowRightLeft size={17} color="#2563eb" />
-                    <b style={{ fontSize: 15.5 }}>WPS 云文档同步与本地备份 · 专项无损搬迁</b>
-                    {wpsInfo && (
-                      <span className={`badge ${wpsInfo.totalCBytes > 0 ? "b-warn" : "b-safe"}`}>
-                        C盘当前占用 {fmtBytes(wpsInfo.totalCBytes)}
-                      </span>
-                    )}
+                    <b style={{ fontSize: 15.5 }}>WPS 云文档同步与本地备份 · 8核无损搬迁</b>
+                    {wpsInfo && <span className={`badge ${wpsInfo.totalCBytes > 0 ? "b-warn" : "b-safe"}`}>C盘当前占用 {fmtBytes(wpsInfo.totalCBytes)}</span>}
                   </div>
-                  <div className="sub">
-                    采用五阶段事务级校验 + 免管理员 NTFS 目录联接技术，100% 校验字节一致后再释放 C 盘；搬完后对 WPS 完全透明，后续新增同步和备份自动写入目标盘。
-                  </div>
+                  <div className="sub">单遍构建目录骨架 + 8核并行拷贝 + 100% 字节校验 + 断电自愈保护 + 免提权 NTFS 目录联接，对 WPS 完全透明。</div>
                 </div>
                 <div className="row">
                   {wpsInfo && wpsInfo.targetDrives.length > 0 && (
                     <select className="inp" value={targetDrive} onChange={(e) => setTargetDrive(e.target.value)}>
-                      {wpsInfo.targetDrives.map((d) => (
-                        <option key={d.mountPoint} value={d.mountPoint}>
-                          迁往 {d.mountPoint}（可用 {fmtBytes(d.availableBytes)}）
-                        </option>
-                      ))}
+                      {wpsInfo.targetDrives.map((d) => <option key={d.mountPoint} value={d.mountPoint}>迁往 {d.mountPoint}（可用 {fmtBytes(d.availableBytes)}）</option>)}
                     </select>
                   )}
-                  <button className="btn btn-o btn-s" onClick={() => void refreshWps()} disabled={migratingId !== null}>
-                    刷新检测
-                  </button>
+                  <button className="btn btn-o btn-s" onClick={() => void refreshWps()} disabled={migratingId !== null}>重新检测</button>
                 </div>
               </div>
 
               {wpsMsg && <div className="banner bn-ok"><CheckCircle2 size={17} /><span>{wpsMsg}</span></div>}
-
               {wpsInfo && wpsInfo.editorRunning.length > 0 && (
-                <div className="banner bn-warn">
-                  <span>⚠️ <b>检测到正在打开 WPS 文档窗口（{wpsInfo.editorRunning.join(", ")}）</b>：为防未保存文档丢失，请先保存并关闭 WPS 窗口再点击「一键无损搬迁」（托盘后台云进程将由软件自动安全暂停）。</span>
-                </div>
+                <div className="banner bn-warn"><span>⚠️ <b>检测到 WPS 窗口或升级程序正在运行（{wpsInfo.editorRunning.join(", ")}）</b>：请先保存并关闭文档窗口再执行搬迁。</span></div>
               )}
-
               {wpsInfo && wpsInfo.targetDrives.length === 0 && (
-                <div className="banner bn-info">
-                  <span>当前电脑仅检测到 C 盘单个固定 NTFS 分区，无法跨盘搬迁；建议在「一键安全清理」中勾选清理 14 天前旧备份。</span>
-                </div>
+                <div className="banner bn-info"><span>当前电脑仅检测到 C 盘单个固定 NTFS 分区，无法跨盘搬迁；建议在「一键安全清理」勾选清理 14 天前旧备份。</span></div>
               )}
 
-              {!wpsInfo || wpsInfo.folders.length === 0 ? (
+              {!wpsInfo || !wpsInfo.folders.length ? (
                 <div className="xs">未在本机 C 盘检测到 WPS 同步或本地备份目录。</div>
-              ) : (
-                wpsInfo.folders.map((f) => {
-                  const isMoving = migratingId === f.id;
-                  return (
-                    <div className="item-box row-sb" style={{ background: f.alreadyMigrated ? "#f0fdf4" : "#fff" }} key={f.id}>
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div className="row">
-                          <b>{f.title}</b>
-                          <span className={`badge ${f.kind === "cloud_sync" ? "b-deep" : "b-warn"}`}>
-                            {f.kind === "cloud_sync" ? "云同步目录" : "自动备份库"}
-                          </span>
-                          {f.alreadyMigrated ? (
-                            <span className="badge b-safe">✓ 已无损映射至 {f.migratedTarget}</span>
-                          ) : (
+              ) : wpsInfo.folders.map((f) => {
+                const isMoving = migratingId === f.id;
+                return (
+                  <div className="item-box row-sb" style={{ background: f.alreadyMigrated && !f.targetBroken ? "#f0fdf4" : "#fff" }} key={f.id}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="row">
+                        <b>{f.title}</b>
+                        <span className={`badge ${f.kind === "cloud_sync" ? "b-deep" : "b-warn"}`}>{f.kind === "cloud_sync" ? "云同步目录" : "自动备份库"}</span>
+                        {f.alreadyMigrated ? (
+                          f.targetBroken
+                            ? <span className="badge b-deep">⚠️ 映射目标盘已丢失 ({f.migratedTarget})</span>
+                            : <span className="badge b-safe">✓ 已无损映射至 {f.migratedTarget}</span>
+                        ) : (
+                          <>
                             <span className="badge b-gray">{fmtBytes(f.cDriveBytes)}（{f.fileCount} 个文件）</span>
-                          )}
-                        </div>
-                        <div className="mono">{f.path}</div>
-                        <div className="tip">💡 {f.manualGuide}</div>
-                      </div>
-                      <div className="row" style={{ flexShrink: 0 }}>
-                        <button className="btn btn-o btn-s" onClick={() => api.openInExplorer(f.migratedTarget ?? f.path)}>
-                          <FolderOpen size={13} /><span>打开目录</span>
-                        </button>
-                        {!f.alreadyMigrated && wpsInfo.targetDrives.length > 0 && (
-                          <button
-                            className="btn btn-p btn-s"
-                            disabled={migratingId !== null || wpsInfo.editorRunning.length > 0 || f.cDriveBytes === 0}
-                            onClick={() => void onRelocateWps(f.id)}
-                          >
-                            <ArrowRightLeft size={13} className={isMoving ? "spin" : ""} />
-                            <span>{isMoving ? "正在校验搬迁..." : `一键搬迁至 ${targetDrive || "其他盘"}`}</span>
-                          </button>
+                            {f.hasCloudStubs && <span className="badge b-warn">含云端脱机占位文件（请按下方指引在WPS内迁移）</span>}
+                          </>
                         )}
                       </div>
+                      <div className="mono">{f.path}</div>
+                      <div className="tip">💡 {f.manualGuide}</div>
                     </div>
-                  );
-                })
-              )}
+                    <div className="row" style={{ flexShrink: 0 }}>
+                      <button className="btn btn-o btn-s" onClick={() => api.openInExplorer(f.migratedTarget && !f.targetBroken ? f.migratedTarget : f.path)}>
+                        <FolderOpen size={13} /><span>打开目录</span>
+                      </button>
+                      {f.alreadyMigrated && f.targetBroken && (
+                        <button className="btn btn-p btn-s" onClick={async () => {
+                          try { setWpsInfo(await api.repairWpsJunction(f.id)); setWpsMsg("已修复失效的悬空目录映射，WPS 可恢复正常保存备份。"); }
+                          catch (e) { setErr(String(e)); }
+                        }}>修复失效映射</button>
+                      )}
+                      {!f.alreadyMigrated && !f.hasCloudStubs && wpsInfo.targetDrives.length > 0 && (
+                        <button className="btn btn-p btn-s" disabled={migratingId !== null || wpsInfo.editorRunning.length > 0 || f.cDriveBytes === 0} onClick={() => void onRelocateWps(f.id)}>
+                          <ArrowRightLeft size={13} className={isMoving ? "spin" : ""} />
+                          <span>{isMoving ? "8核校验搬迁中..." : `一键搬迁至 ${targetDrive || "其他盘"}`}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </section>
 
             <section className="card col">
               <div className="row-sb">
-                <div>
-                  <b style={{ fontSize: 15.5 }}>其他办公大户「治本」迁移指引</b>
-                  <div className="sub">微信群聊图纸 PDF、CAD 自动保存目录等建议按下方指引在原软件内迁移。</div>
-                </div>
-                <button className="btn btn-o btn-s" onClick={() => api.getStorageAdvisors().then(setAdvisors)}>刷新统计</button>
+                <div><b style={{ fontSize: 15.5 }}>其他办公大户迁移指引</b><div className="sub">微信群聊图纸 PDF、CAD 自动保存目录建议在原软件设置内修改存储位置。</div></div>
+                <button className="btn btn-o btn-s" onClick={() => api.getStorageAdvisors().then(setAdvisors)}>刷新</button>
               </div>
               {advisors.map((a) => (
                 <div className="item-box row-sb" key={a.path}>
                   <div style={{ flex: 1 }}>
-                    <div className="row"><b>{a.appName}</b><span className="badge b-gray">{a.exists ? fmtBytes(a.sizeBytes) : "未安装/不存在"}</span></div>
-                    <div className="mono">{a.path}</div>
-                    <div className="tip">💡 {a.advice}</div>
+                    <div className="row"><b>{a.appName}</b><span className="badge b-gray">{a.exists ? fmtBytes(a.sizeBytes) : "未安装"}</span></div>
+                    <div className="mono">{a.path}</div><div className="tip">💡 {a.advice}</div>
                   </div>
-                  {a.exists && <button className="btn btn-o btn-s" onClick={() => api.openInExplorer(a.path)}><FolderOpen size={13} /><span>打开目录</span></button>}
+                  {a.exists && <button className="btn btn-o btn-s" onClick={() => api.openInExplorer(a.path)}><FolderOpen size={13} /><span>打开</span></button>}
                 </div>
               ))}
             </section>
 
             <section className="card col">
               <div className="row-sb">
-                <div>
-                  <b style={{ fontSize: 15.5 }}>C 盘个人目录大文件 Top 40 极速定位（只读不删）</b>
-                  <div className="sub">自动剪枝海量小缓存目录与云盘脱机占位符，精准定位真实占盘大文件。</div>
-                </div>
+                <div><b style={{ fontSize: 15.5 }}>C 盘个人目录大文件 Top 40 定位（只读不删）</b><div className="sub">自动剪枝海量小缓存目录与云盘脱机占位符，精准定位真实占盘大文件。</div></div>
                 <div className="row">
-                  <select className="inp" value={minMb} onChange={(e) => setMinMb(Number(e.target.value))}>
-                    {[50, 100, 300, 500].map((m) => <option key={m} value={m}>大于 {m} MB</option>)}
-                  </select>
-                  <button className="btn btn-p" disabled={scanningLarge} onClick={async () => {
-                    setScanningLarge(true);
-                    try { setLargeFiles(await api.scanLargeFiles(minMb, 40)); }
-                    catch (e) { setErr(String(e)); }
-                    finally { setScanningLarge(false); }
-                  }}>
-                    <Search size={14} /><span>{scanningLarge ? "扫描中..." : "扫描大文件"}</span>
-                  </button>
+                  <select className="inp" value={minMb} onChange={(e) => setMinMb(Number(e.target.value))}>{[50, 100, 300, 500].map((m) => <option key={m} value={m}>大于 {m} MB</option>)}</select>
+                  <button className="btn btn-p" disabled={busy === "large"} onClick={async () => {
+                    setBusy("large"); try { setLargeFiles(await api.scanLargeFiles(minMb, 40)); } catch (e) { setErr(String(e)); } finally { setBusy(""); }
+                  }}><Search size={14} /><span>{busy === "large" ? "扫描中..." : "扫描大文件"}</span></button>
                 </div>
               </div>
               {largeFiles.map((f) => (
                 <div className="item-box row-sb" style={{ background: "#fff" }} key={f.path}>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div className="row"><b>{f.name}</b><span className="badge b-gray">{f.tag}</span><span className="xs">{fmtDate(f.modifiedTs)}</span></div>
-                    <div className="mono">{f.path}</div>
-                    <div className="sub">{f.advice}</div>
+                    <div className="mono">{f.path}</div><div className="sub">{f.advice}</div>
                   </div>
-                  <div className="row" style={{ flexShrink: 0 }}>
-                    <b>{fmtBytes(f.sizeBytes)}</b>
-                    <button className="btn btn-o btn-s" onClick={() => api.openInExplorer(f.path)}><FolderOpen size={13} /><span>定位</span></button>
-                  </div>
+                  <div className="row" style={{ flexShrink: 0 }}><b>{fmtBytes(f.sizeBytes)}</b><button className="btn btn-o btn-s" onClick={() => api.openInExplorer(f.path)}><FolderOpen size={13} /><span>定位</span></button></div>
                 </div>
               ))}
             </section>
@@ -596,24 +505,17 @@ export const App: React.FC = () => {
             <section className="card col">
               <b style={{ fontSize: 15.5 }}>自定义保护目录白名单（组件级严格边界匹配）</b>
               <div className="row">
-                <input className="inp" style={{ flex: 1 }} placeholder="输入永不扫描的完整目录路径，例如 C:\Users\Admin\AppData\Local\Temp\CAD_Work" value={exInput} onChange={(e) => setExInput(e.target.value)} />
-                <button className="btn btn-p" onClick={() => {
-                  const v = exInput.trim();
-                  if (v && cfg && !cfg.excludedPaths.includes(v)) void updateExclusions([...cfg.excludedPaths, v]);
-                  setExInput("");
-                }}>添加保护</button>
+                <input className="inp" style={{ flex: 1 }} placeholder="例如 C:\Users\Admin\AppData\Local\Temp\CAD_Work" value={exInput} onChange={(e) => setExInput(e.target.value)} />
+                <button className="btn btn-p" onClick={() => { const v = exInput.trim(); if (v && cfg && !cfg.excludedPaths.includes(v)) void updateExclusions([...cfg.excludedPaths, v]); setExInput(""); }}>添加保护</button>
               </div>
               {cfg?.excludedPaths.map((p) => (
-                <div className="item-box row-sb" key={p}>
-                  <span className="mono">{p}</span>
-                  <button className="btn btn-o btn-s" onClick={() => void updateExclusions(cfg.excludedPaths.filter((x) => x !== p))}>移除</button>
-                </div>
+                <div className="item-box row-sb" key={p}><span className="mono">{p}</span><button className="btn btn-o btn-s" onClick={() => void updateExclusions(cfg.excludedPaths.filter((x) => x !== p))}>移除</button></div>
               ))}
             </section>
 
             <section className="card col">
               <b style={{ fontSize: 15.5 }}>历史清理与搬迁审计日志</b>
-              {history.length === 0 ? <div className="xs">暂无记录。</div> : history.map((h, i) => (
+              {!history.length ? <div className="xs">暂无记录。</div> : history.map((h, i) => (
                 <div className="item-box col" style={{ background: "#fff" }} key={`${h.finishedAt}-${i}`}>
                   <div className="row-sb">
                     <div className="row">
@@ -625,9 +527,7 @@ export const App: React.FC = () => {
                     </div>
                     <b style={{ color: "var(--ok)" }}>释放 {fmtBytes(h.freedBytes)}（{h.deletedCount} 项）</b>
                   </div>
-                  {h.details.length > 0 && (
-                    <div className="xs">明细：{h.details.map((d) => `${d.ruleName} (${fmtBytes(d.freedBytes)})`).join("；")}</div>
-                  )}
+                  {h.details.length > 0 && <div className="xs">明细：{h.details.map((d) => `${d.ruleName} (${fmtBytes(d.freedBytes)})`).join("；")}</div>}
                 </div>
               ))}
             </section>

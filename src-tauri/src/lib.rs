@@ -108,6 +108,11 @@ async fn relocate_wps_dir(folder_id: String, target_drive: String) -> Result<Wps
     bg(move || wps::relocate_wps_folder(&folder_id, &target_drive)).await?
 }
 
+#[tauri::command]
+async fn repair_wps_junction(folder_id: String) -> Result<WpsRelocationOverview, String> {
+    bg(move || wps::repair_broken_wps_junction(&folder_id)).await?
+}
+
 pub fn run_silent_scheduled_clean() { engine::run_headless_scheduled_clean(); }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -119,7 +124,8 @@ pub fn run() {
             get_rules_catalog, get_disk_overview, scan_junk, clean_selected,
             get_app_config, update_app_config, get_schedule_info, save_schedule,
             repair_schedule_path, get_clean_history, scan_large_files,
-            get_storage_advisors, open_in_explorer, get_wps_relocation, relocate_wps_dir,
+            get_storage_advisors, open_in_explorer, get_wps_relocation,
+            relocate_wps_dir, repair_wps_junction,
         ])
         .run(tauri::generate_context!())
         .expect("启动 OfficeClean 失败");
