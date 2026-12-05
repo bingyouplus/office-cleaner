@@ -103,6 +103,51 @@ pub struct OfficeStorageAdvisorItem {
     pub app_name: String, pub path: String, pub size_bytes: u64, pub advice: String, pub exists: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetDriveOption {
+    pub mount_point: String,
+    pub available_bytes: u64,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WpsFolderStatus {
+    pub id: String,
+    pub kind: String, // "cloud_sync" | "local_backup"
+    pub title: String,
+    pub path: String,
+    pub c_drive_bytes: u64,
+    pub file_count: usize,
+    pub already_migrated: bool,
+    pub migrated_target: Option<String>,
+    pub manual_guide: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WpsRelocationOverview {
+    pub wps_installed_on_c: bool,
+    pub total_c_bytes: u64,
+    pub should_alert: bool,
+    pub editor_running: Vec<String>,
+    pub daemon_running: Vec<String>,
+    pub target_drives: Vec<TargetDriveOption>,
+    pub folders: Vec<WpsFolderStatus>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WpsRelocateResult {
+    pub folder_id: String,
+    pub new_target_path: String,
+    pub freed_c_bytes: u64,
+    pub moved_files: usize,
+    pub duration_ms: u64,
+    pub overview: WpsRelocationOverview,
+}
+
 pub fn resolve_data_dir() -> (PathBuf, bool) {
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
         if dir.join("portable.flag").exists() {

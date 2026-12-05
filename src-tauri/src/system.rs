@@ -132,11 +132,8 @@ pub fn is_reparse_or_cloud_meta(meta: &std::fs::Metadata) -> bool {
 
 pub fn inspect_office_storage_advisors() -> Vec<OfficeStorageAdvisorItem> {
     let up = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\Users\\Default".into());
-    let ad = std::env::var("APPDATA").unwrap_or_else(|_| format!("{up}\\AppData\\Roaming"));
     let lad = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| format!("{up}\\AppData\\Local"));
     let list = vec![
-        ("WPS 云文档本地同步目录", PathBuf::from(format!("{up}\\WPS Cloud Files")), "请勿暴力删除！可在「WPS 设置 -> 云文档设置」一键迁移至 D 盘。"),
-        ("WPS 本地自动备份目录", PathBuf::from(format!("{ad}\\Kingsoft\\office6\\backup")), "可在「WPS -> 备份中心 -> 设置」将备份路径改到 D 盘。"),
         ("微信工作文件目录 (WeChat Files)", PathBuf::from(format!("{up}\\Documents\\WeChat Files")), "可在「微信设置 -> 文件管理 -> 更改」无损自动迁移至 D 盘。"),
         ("企业微信目录 (WXWork)", PathBuf::from(format!("{up}\\Documents\\WXWork")), "可在「企业微信设置 -> 文档/文件管理」迁移存储位置。"),
         ("Autodesk 本地数据与缓存", PathBuf::from(format!("{lad}\\Autodesk")), "建议在 AutoCAD 输入 OPTIONS ->「文件」，将自动保存路径指向 D 盘。"),

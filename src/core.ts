@@ -47,6 +47,21 @@ export interface LargeFileEntry {
 export interface OfficeStorageAdvisorItem {
   appName: string; path: string; sizeBytes: number; advice: string; exists: boolean;
 }
+export interface TargetDriveOption { mountPoint: string; availableBytes: number; totalBytes: number; }
+export interface WpsFolderStatus {
+  id: string; kind: "cloud_sync" | "local_backup" | string; title: string; path: string;
+  cDriveBytes: number; fileCount: number; alreadyMigrated: boolean;
+  migratedTarget: string | null; manualGuide: string;
+}
+export interface WpsRelocationOverview {
+  wpsInstalledOnC: boolean; totalCBytes: number; shouldAlert: boolean;
+  editorRunning: string[]; daemonRunning: string[];
+  targetDrives: TargetDriveOption[]; folders: WpsFolderStatus[];
+}
+export interface WpsRelocateResult {
+  folderId: string; newTargetPath: string; freedCBytes: number;
+  movedFiles: number; durationMs: number; overview: WpsRelocationOverview;
+}
 
 export const api = {
   getRulesCatalog: () => (isTauri() ? invoke<CleanRule[]>("get_rules_catalog") : Promise.resolve([])),
@@ -67,6 +82,9 @@ export const api = {
   getCleanHistory: () => (isTauri() ? invoke<CleanReport[]>("get_clean_history") : Promise.resolve([])),
   scanLargeFiles: (minSizeMb: number, limit: number) => invoke<LargeFileEntry[]>("scan_large_files", { minSizeMb, limit }),
   getStorageAdvisors: () => invoke<OfficeStorageAdvisorItem[]>("get_storage_advisors"),
+  getWpsRelocation: () => (isTauri() ? invoke<WpsRelocationOverview>("get_wps_relocation") : Promise.resolve<WpsRelocationOverview | null>(null)),
+  relocateWpsDir: (folderId: string, targetDrive: string) =>
+    invoke<WpsRelocateResult>("relocate_wps_dir", { folderId, targetDrive }),
   openInExplorer: (path: string) => invoke<void>("open_in_explorer", { path }),
 };
 

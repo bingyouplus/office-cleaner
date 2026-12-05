@@ -1,13 +1,13 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
-  AlertTriangle, CalendarClock, CheckCircle2, ChevronDown, ChevronUp,
+  AlertTriangle, ArrowRightLeft, CalendarClock, CheckCircle2, ChevronDown, ChevronUp,
   FolderOpen, HardDrive, History, RefreshCw, Search, ShieldCheck, Sparkles, Trash2, Wrench,
 } from "lucide-react";
 import {
   api, CATEGORIES, fmtBytes, fmtDate, RISKS, WEEKDAYS,
   type AppConfig, type CleanReport, type CleanRule, type DiskSpaceInfo, type LargeFileEntry,
   type OfficeStorageAdvisorItem, type RuleCategory, type RuleScanResult, type ScanSummary,
-  type ScheduleConfig, type ScheduleStatus,
+  type ScheduleConfig, type ScheduleStatus, type WpsRelocationOverview,
 } from "./core";
 
 type Tab = "clean" | "schedule" | "advisor" | "history";
@@ -32,6 +32,13 @@ export const App: React.FC = () => {
   const [schedMsg, setSchedMsg] = useState<string | null>(null);
   const [savingSched, setSavingSched] = useState(false);
 
+  // WPS 专项检测与一键搬家状态
+  const [wpsInfo, setWpsInfo] = useState<WpsRelocationOverview | null>(null);
+  const [targetDrive, setTargetDrive] = useState<string>("");
+  const [migratingId, setMigratingId] = useState<string | null>(null);
+  const [wpsMsg, setWpsMsg] = useState<string | null>(null);
+  const [hideWpsAlert, setHideWpsAlert] = useState(false);
+
   const [advisors, setAdvisors] = useState<OfficeStorageAdvisorItem[]>([]);
   const [largeFiles, setLargeFiles] = useState<LargeFileEntry[]>([]);
   const [minMb, setMinMb] = useState(100);
@@ -40,6 +47,16 @@ export const App: React.FC = () => {
   const [history, setHistory] = useState<CleanReport[]>([]);
   const [cfg, setCfg] = useState<AppConfig | null>(null);
   const [exInput, setExInput] = useState("");
+
+  const refreshWps = async () => {
+    const info = await api.getWpsRelocation();
+    if (info) {
+      setWpsInfo(info);
+      if (!targetDrive && info.targetDrives.length > 0) {
+        setTargetDrive(info.targetDrives[0].mountPoint);
+      }
+    }
+  };
 
   useEffect(() => {
     (async () => {
@@ -57,24 +74,26 @@ export const App: React.FC = () => {
           setUseTrash(c.useRecycleBin);
           setSchedStatus(sc);
           setDraftSched(sc.config);
+          await refreshWps();
         } catch { /* browser preview */ }
       } catch (e) { setErr(String(e)); }
     })();
   }, []);
 
   useEffect(() => {
-    if (tab === "advisor" && advisors.length === 0) {
-      api.getStorageAdvisors().then(setAdvisors).catch((e) => setErr(String(e)));
+    if (tab === "advisor") {
+      if (advisors.length === 0) api.getStorageAdvisors().then(setAdvisors).catch((e) => setErr(String(e)));
+      void refreshWps();
     }
-  }, [tab, advisors.length]);
+  }, [tab]);
 
   const onScan = async () => {
     setErr(null); setLastReport(null); setScanning(true);
     try {
       const [s, d] = await Promise.all([api.scanJunk(), api.getDiskOverview()]);
-      setSummary(s);
-      setDisk(d);
+      setSummary(s); setDisk(d);
       setSelected(new Set(s.results.filter((r) => r.rule.defaultChecked && r.totalBytes > 0).map((r) => r.rule.id)));
+      void refreshWps();
     } catch (e) { setErr(`扫描失败：${String(e)}`); }
     finally { setScanning(false); }
   };
@@ -86,12 +105,24 @@ export const App: React.FC = () => {
       const res = await api.cleanSelected({
         ruleIds: Array.from(selected), useRecycleBin: useTrash, ignoreRunningProcesses: ignoreBusy,
       });
-      setLastReport(res.report);
-      setDisk(res.disk);
+      setLastReport(res.report); setDisk(res.disk);
       if (res.updatedSummary) setSummary(res.updatedSummary);
       setHistory(await api.getCleanHistory());
     } catch (e) { setErr(`清理出错：${String(e)}`); }
     finally { setCleaning(false); }
+  };
+
+  const onRelocateWps = async (folderId: string) => {
+    if (!targetDrive) return;
+    setErr(null); setWpsMsg(null); setMigratingId(folderId);
+    try {
+      const res = await api.relocateWpsDir(folderId, targetDrive);
+      setWpsInfo(res.overview);
+      setWpsMsg(`无损搬迁完成（耗时 ${(res.durationMs / 1000).toFixed(1)}s）！已将 ${res.movedFiles} 个文件迁移至 ${res.newTargetPath}，为 C 盘腾出 ${fmtBytes(res.freedCBytes)}！`);
+      const [d, hist] = await Promise.all([api.getDiskOverview(), api.getCleanHistory()]);
+      setDisk(d); setHistory(hist);
+    } catch (e) { setErr(`WPS 目录搬迁中止：${String(e)}`); }
+    finally { setMigratingId(null); }
   };
 
   const toggleSet = (setter: React.Dispatch<React.SetStateAction<Set<string>>>, id: string) =>
@@ -125,8 +156,7 @@ export const App: React.FC = () => {
 
   const updateExclusions = async (nextPaths: string[]) => {
     if (!cfg) return;
-    const saved = await api.updateAppConfig({ ...cfg, excludedPaths: nextPaths });
-    setCfg(saved);
+    setCfg(await api.updateAppConfig({ ...cfg, excludedPaths: nextPaths }));
   };
 
   const barCls = !disk ? "f-ok" : disk.usedPercent >= 88 ? "f-err" : disk.usedPercent >= 75 ? "f-warn" : "f-ok";
@@ -138,18 +168,19 @@ export const App: React.FC = () => {
           <div className="brand-ico"><Sparkles size={19} /></div>
           <div>
             <div style={{ fontWeight: 700, fontSize: 15 }}>办公清道夫</div>
-            <div className="xs">CAD · WPS · Office 极速版</div>
+            <div className="xs">CAD · WPS · Office 专版</div>
           </div>
         </div>
         <nav className="nav">
           {([
             ["clean", Trash2, "一键安全清理"],
             ["schedule", CalendarClock, "定期自动清理"],
-            ["advisor", Search, "空间诊断与大文件"],
+            ["advisor", ArrowRightLeft, "WPS搬家与大文件"],
             ["history", History, "清理日志与白名单"],
           ] as const).map(([k, Icon, label]) => (
             <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>
               <Icon size={17} /><span>{label}</span>
+              {k === "advisor" && wpsInfo?.shouldAlert && <span className="badge b-warn" style={{ marginLeft: "auto" }}>可搬家</span>}
             </button>
           ))}
         </nav>
@@ -185,6 +216,28 @@ export const App: React.FC = () => {
             </button>
           )}
         </section>
+
+        {/* 首页主动检测 WPS 云同步与备份大户搬迁提醒横幅 */}
+        {tab === "clean" && wpsInfo?.shouldAlert && !hideWpsAlert && (
+          <div className="banner bn-warn">
+            <div style={{ flex: 1 }}>
+              <div className="row">
+                <ArrowRightLeft size={16} />
+                <b>发现 WPS 云同步与自动备份正在吞噬 C 盘 {fmtBytes(wpsInfo.totalCBytes)} 空间！</b>
+              </div>
+              <div className="sub" style={{ marginTop: 2, color: "#92400e" }}>
+                WPS 默认把「云文档同步缓存」和「历史备份库」存放在 C 盘隐藏目录，仅清缓存过几天又会涨满。
+                {wpsInfo.targetDrives[0]
+                  ? `检测到本机 ${wpsInfo.targetDrives[0].mountPoint} 可用 ${fmtBytes(wpsInfo.targetDrives[0].availableBytes)}，可一键无损搬迁释放 C 盘。`
+                  : "可前往查看详细占用与瘦身设置。"}
+              </div>
+            </div>
+            <div className="row" style={{ flexShrink: 0 }}>
+              <button className="btn btn-p btn-s" onClick={() => setTab("advisor")}>前往一键搬迁</button>
+              <button className="btn btn-o btn-s" onClick={() => setHideWpsAlert(true)}>暂不提醒</button>
+            </div>
+          </div>
+        )}
 
         {schedStatus?.pathDrifted && (
           <div className="banner bn-warn">
@@ -391,11 +444,101 @@ export const App: React.FC = () => {
 
         {tab === "advisor" && (
           <>
+            {/* WPS 云同步与本地备份专项检测 + 一键无损目录联接搬家面板 */}
             <section className="card col">
               <div className="row-sb">
                 <div>
-                  <b style={{ fontSize: 15.5 }}>办公软件「治本」无损迁移向导</b>
-                  <div className="sub">WPS 云同步、微信群聊图纸 PDF 常占几十 GB 且不可盲删，按提示在原软件设置中改至 D 盘最安全。</div>
+                  <div className="row">
+                    <ArrowRightLeft size={17} color="#2563eb" />
+                    <b style={{ fontSize: 15.5 }}>WPS 云文档同步与本地备份 · 专项无损搬迁</b>
+                    {wpsInfo && (
+                      <span className={`badge ${wpsInfo.totalCBytes > 0 ? "b-warn" : "b-safe"}`}>
+                        C盘当前占用 {fmtBytes(wpsInfo.totalCBytes)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="sub">
+                    采用五阶段事务级校验 + 免管理员 NTFS 目录联接技术，100% 校验字节一致后再释放 C 盘；搬完后对 WPS 完全透明，后续新增同步和备份自动写入目标盘。
+                  </div>
+                </div>
+                <div className="row">
+                  {wpsInfo && wpsInfo.targetDrives.length > 0 && (
+                    <select className="inp" value={targetDrive} onChange={(e) => setTargetDrive(e.target.value)}>
+                      {wpsInfo.targetDrives.map((d) => (
+                        <option key={d.mountPoint} value={d.mountPoint}>
+                          迁往 {d.mountPoint}（可用 {fmtBytes(d.availableBytes)}）
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <button className="btn btn-o btn-s" onClick={() => void refreshWps()} disabled={migratingId !== null}>
+                    刷新检测
+                  </button>
+                </div>
+              </div>
+
+              {wpsMsg && <div className="banner bn-ok"><CheckCircle2 size={17} /><span>{wpsMsg}</span></div>}
+
+              {wpsInfo && wpsInfo.editorRunning.length > 0 && (
+                <div className="banner bn-warn">
+                  <span>⚠️ <b>检测到正在打开 WPS 文档窗口（{wpsInfo.editorRunning.join(", ")}）</b>：为防未保存文档丢失，请先保存并关闭 WPS 窗口再点击「一键无损搬迁」（托盘后台云进程将由软件自动安全暂停）。</span>
+                </div>
+              )}
+
+              {wpsInfo && wpsInfo.targetDrives.length === 0 && (
+                <div className="banner bn-info">
+                  <span>当前电脑仅检测到 C 盘单个固定 NTFS 分区，无法跨盘搬迁；建议在「一键安全清理」中勾选清理 14 天前旧备份。</span>
+                </div>
+              )}
+
+              {!wpsInfo || wpsInfo.folders.length === 0 ? (
+                <div className="xs">未在本机 C 盘检测到 WPS 同步或本地备份目录。</div>
+              ) : (
+                wpsInfo.folders.map((f) => {
+                  const isMoving = migratingId === f.id;
+                  return (
+                    <div className="item-box row-sb" style={{ background: f.alreadyMigrated ? "#f0fdf4" : "#fff" }} key={f.id}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div className="row">
+                          <b>{f.title}</b>
+                          <span className={`badge ${f.kind === "cloud_sync" ? "b-deep" : "b-warn"}`}>
+                            {f.kind === "cloud_sync" ? "云同步目录" : "自动备份库"}
+                          </span>
+                          {f.alreadyMigrated ? (
+                            <span className="badge b-safe">✓ 已无损映射至 {f.migratedTarget}</span>
+                          ) : (
+                            <span className="badge b-gray">{fmtBytes(f.cDriveBytes)}（{f.fileCount} 个文件）</span>
+                          )}
+                        </div>
+                        <div className="mono">{f.path}</div>
+                        <div className="tip">💡 {f.manualGuide}</div>
+                      </div>
+                      <div className="row" style={{ flexShrink: 0 }}>
+                        <button className="btn btn-o btn-s" onClick={() => api.openInExplorer(f.migratedTarget ?? f.path)}>
+                          <FolderOpen size={13} /><span>打开目录</span>
+                        </button>
+                        {!f.alreadyMigrated && wpsInfo.targetDrives.length > 0 && (
+                          <button
+                            className="btn btn-p btn-s"
+                            disabled={migratingId !== null || wpsInfo.editorRunning.length > 0 || f.cDriveBytes === 0}
+                            onClick={() => void onRelocateWps(f.id)}
+                          >
+                            <ArrowRightLeft size={13} className={isMoving ? "spin" : ""} />
+                            <span>{isMoving ? "正在校验搬迁..." : `一键搬迁至 ${targetDrive || "其他盘"}`}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </section>
+
+            <section className="card col">
+              <div className="row-sb">
+                <div>
+                  <b style={{ fontSize: 15.5 }}>其他办公大户「治本」迁移指引</b>
+                  <div className="sub">微信群聊图纸 PDF、CAD 自动保存目录等建议按下方指引在原软件内迁移。</div>
                 </div>
                 <button className="btn btn-o btn-s" onClick={() => api.getStorageAdvisors().then(setAdvisors)}>刷新统计</button>
               </div>
@@ -469,14 +612,14 @@ export const App: React.FC = () => {
             </section>
 
             <section className="card col">
-              <b style={{ fontSize: 15.5 }}>历史清理审计日志</b>
-              {history.length === 0 ? <div className="xs">暂无清理记录。</div> : history.map((h, i) => (
+              <b style={{ fontSize: 15.5 }}>历史清理与搬迁审计日志</b>
+              {history.length === 0 ? <div className="xs">暂无记录。</div> : history.map((h, i) => (
                 <div className="item-box col" style={{ background: "#fff" }} key={`${h.finishedAt}-${i}`}>
                   <div className="row-sb">
                     <div className="row">
                       <b>{h.finishedAt}</b>
-                      <span className={`badge ${h.triggerMode === "scheduled" ? "b-safe" : "b-gray"}`}>
-                        {h.triggerMode === "scheduled" ? "定期自动清理" : "手动清理"}
+                      <span className={`badge ${h.triggerMode === "scheduled" || h.triggerMode === "wps_relocate" ? "b-safe" : "b-gray"}`}>
+                        {h.triggerMode === "scheduled" ? "定期自动清理" : h.triggerMode === "wps_relocate" ? "WPS无损搬迁" : "手动清理"}
                       </span>
                       <span className="xs">耗时 {h.durationMs ?? 0} ms</span>
                     </div>
