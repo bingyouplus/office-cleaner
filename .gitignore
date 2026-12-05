@@ -1,0 +1,13 @@
+# Dependencies
+node_modules/
+dist/
+
+# Rust / Tauri build outputs
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# IDE & OS
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
