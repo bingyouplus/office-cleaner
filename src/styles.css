@@ -28,6 +28,11 @@ html, body, #root {
   background: linear-gradient(135deg, #2563eb, #0ea5e9);
   display: flex; align-items: center; justify-content: center;
 }
+.org-tag {
+  display: inline-block; margin-top: 2px; padding: 1px 7px; border-radius: 4px;
+  background: #eff6ff; border: 1px solid #bfdbfe; color: #1d4ed8;
+  font-size: 11px; font-weight: 600; letter-spacing: .3px;
+}
 .nav { display: flex; flex-direction: column; gap: 5px; flex: 1; }
 .nav button {
   display: flex; align-items: center; gap: 9px; padding: 9px 11px; border: 0; border-radius: 8px;

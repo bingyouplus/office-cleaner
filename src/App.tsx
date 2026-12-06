@@ -168,7 +168,10 @@ export const App: React.FC = () => {
       <aside className="sidebar">
         <div className="brand">
           <div className="brand-ico"><Sparkles size={19} /></div>
-          <div><div style={{ fontWeight: 700, fontSize: 15 }}>办公清道夫</div><div className="xs">CAD · WPS · Office 专版</div></div>
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 15, lineHeight: 1.25 }}>办公清道夫</div>
+            <span className="org-tag">设计院二院专用</span>
+          </div>
         </div>
         <nav className="nav">
           {([
