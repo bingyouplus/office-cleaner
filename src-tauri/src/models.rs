@@ -90,6 +90,8 @@ pub struct DedupConfig {
     pub window_all_day: bool,
     pub window_start: String,
     pub window_end: String,
+    #[serde(default)]
+    pub skip_cad_drawings: bool,
     pub registered_exe_path: Option<String>,
 }
 
@@ -98,7 +100,7 @@ impl Default for DedupConfig {
         Self {
             enabled: false, scan_dirs: vec![], min_size_kb: 1024, idle_minutes: 20,
             window_all_day: false, window_start: "12:00".into(), window_end: "13:30".into(),
-            registered_exe_path: None,
+            skip_cad_drawings: false, registered_exe_path: None,
         }
     }
 }
@@ -106,12 +108,28 @@ impl Default for DedupConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DupFileItem {
-    pub path: String, pub name: String, pub modified_ts: i64, pub suggested_remove: bool,
+    pub path: String,
+    pub name: String,
+    #[serde(default)]
+    pub created_ts: i64,
+    pub modified_ts: i64,
+    #[serde(default)]
+    pub is_keeper: bool,
+    #[serde(default)]
+    pub is_earliest: bool,
+    pub suggested_remove: bool,
+    #[serde(default)]
+    pub role_tag: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DupGroup {
-    pub hash: String, pub size_bytes: u64, pub reclaimable_bytes: u64, pub files: Vec<DupFileItem>,
+    pub hash: String,
+    pub size_bytes: u64,
+    pub reclaimable_bytes: u64,
+    #[serde(default)]
+    pub category: String,
+    pub files: Vec<DupFileItem>,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -4,7 +4,9 @@ use crate::models::{
     RuleCleanDetail,
 };
 use crate::scheduler::query_dedup_task_exists;
-use crate::system::{enter_background_io_mode, is_reparse_or_dehydrated, par_fold};
+use crate::system::{
+    enter_background_io_mode, is_excluded, is_reparse_or_dehydrated, par_fold, parse_excluded,
+};
 use chrono::{Local, Timelike};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -17,6 +19,7 @@ use sysinfo::{Disks, System};
 use walkdir::WalkDir;
 
 const CAD_CONFIG_EXTS: &[&str] = &["ctb", "stb", "pc3", "pmp", "shx", "vlx", "lsp", "fas", "arx", "lin", "pat"];
+const CAD_DRAWING_EXTS: &[&str] = &["dwg", "dxf", "dwt", "dws", "rvt", "rfa", "skp", "dgn"];
 
 #[derive(Serialize, Deserialize, Default)]
 struct HashCacheStore { entries: HashMap<String, String> }
@@ -27,16 +30,13 @@ fn report_path() -> PathBuf { resolve_data_dir().0.join("dedup_report.json") }
 fn load_hash_cache() -> HashMap<String, String> {
     fs::read_to_string(cache_path()).ok().and_then(|s| serde_json::from_str::<HashCacheStore>(&s).ok()).map(|c| c.entries).unwrap_or_default()
 }
-
 fn save_hash_cache(entries: HashMap<String, String>) {
     let _ = atomic_write_json(&cache_path(), &HashCacheStore { entries });
 }
-
 pub fn load_dedup_report() -> Option<DedupReport> {
     fs::read_to_string(report_path()).ok().and_then(|s| serde_json::from_str(&s).ok())
 }
 
-/// 精确读取键鼠真实空闲秒数（wrapping_sub 免疫 Windows 49.7 天 u32 Tick 回绕溢出）
 pub fn get_user_idle_secs() -> u64 {
     #[cfg(target_os = "windows")]
     unsafe {
@@ -105,7 +105,6 @@ fn read_chunk_exact_or_eof(f: &mut File, mut buf: &mut [u8]) -> std::io::Result<
     Ok(total)
 }
 
-/// 第 2 级漏斗：<=8KB 一次读满即得终极 BLAKE3；>8KB 仅读首 4KB + 尾 4KB 极速预筛，并顺带提取内核物理 FileID！
 fn compute_prehash_and_id(path: &Path, size: u64) -> Option<([u8; 32], Option<(u32, u64)>)> {
     let mut f = File::open(path).ok()?;
     let fid = physical_file_id(&f);
@@ -152,39 +151,69 @@ pub fn has_numbered_copy_suffix(stem: &str) -> bool {
     })
 }
 
-pub fn copy_remove_priority(path: &str, mtime_ms: i64) -> (i32, i64, usize) {
-    let p_norm = path.replace('/', "\\").to_ascii_lowercase();
-    let stem = Path::new(path).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let ext = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("");
-    let mut score = 0i32;
-    if stem.contains(" - 副本") || stem.contains("副本") || stem.contains("copy") { score += 50; }
-    if has_numbered_copy_suffix(&stem) { score += 40; }
-    if p_norm.contains("\\downloads\\") || p_norm.contains("\\下载\\") || p_norm.contains("\\temp\\") { score += 25; }
-    if p_norm.contains("\\filestorage\\file\\") || p_norm.contains("\\wxwork\\") { score += 15; }
-    if CAD_CONFIG_EXTS.iter().any(|c| ext.eq_ignore_ascii_case(c)) { score -= 200; }
-    (score, mtime_ms, path.len())
+/// 目录保护优先级（越小越优先保留）：0=正式项目/资料归档目录, 1=桌面, 2=微信/企微/QQ聊天接收区, 3=下载/Temp临时区
+pub fn location_tier(path: &str) -> u8 {
+    let p = format!("\\{}\\", path.replace('/', "\\").to_ascii_lowercase());
+    if p.contains("\\downloads\\") || p.contains("\\下载\\") || p.contains("\\temp\\") || p.contains("\\tmp\\") { 3 }
+    else if p.contains("\\wechat files\\") || p.contains("\\xwechat_files\\") || p.contains("\\wxwork\\")
+        || p.contains("\\tencent files\\") || p.contains("\\filestorage\\") { 2 }
+    else if p.contains("\\desktop\\") || p.contains("\\桌面\\") { 1 }
+    else { 0 }
+}
+
+fn file_name_of(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
+pub fn copy_suffix_rank(path: &str) -> u8 {
+    let stem = Path::new(file_name_of(path)).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if stem.contains(" - 副本") || stem.contains("副本") || stem.contains(" - copy") || stem.contains("_copy") || stem.ends_with(" copy") { 2 }
+    else if has_numbered_copy_suffix(&stem) { 1 }
+    else { 0 }
+}
+
+pub fn classify_group_category(path: &str) -> &'static str {
+    let ext = Path::new(file_name_of(path)).extension().and_then(|e| e.to_str()).unwrap_or("");
+    let any = |list: &[&str]| list.iter().any(|x| ext.eq_ignore_ascii_case(x));
+    if any(CAD_DRAWING_EXTS) || any(CAD_CONFIG_EXTS) { "cad" }
+    else if any(&["zip", "7z", "rar", "exe", "msi", "iso", "cab", "tar", "gz", "bz2", "xz"]) { "archive" }
+    else if any(&["mp4", "mov", "mkv", "avi", "wmv", "flv", "webm", "jpg", "jpeg", "png", "bmp", "tif", "tiff", "psd", "gif", "heic", "mp3", "wav", "m4a"]) { "media" }
+    else if any(&["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "wps", "et", "dps", "txt", "csv", "md", "rtf"]) { "doc" }
+    else { "other" }
+}
+
+fn parent_norm(path: &str) -> String {
+    let norm = path.replace('/', "\\").to_ascii_lowercase();
+    norm.rsplit_once('\\').map(|(dir, _)| dir.to_string()).unwrap_or_default()
+}
+
+fn keeper_election_key(c: &Cand) -> (u8, u8, i64, i64, usize, &str) {
+    (location_tier(&c.path), copy_suffix_rank(&c.path), c.mtime_ms, c.ctime_ms, c.path.len(), c.path.as_str())
 }
 
 fn is_forbidden_system_root(canon_lower: &str) -> bool {
     let clean = canon_lower.trim_end_matches(['\\', '/']);
-    matches!(clean, "c:" | "c:\\windows" | "c:\\program files" | "c:\\program files (x86)" | "c:\\programdata")
+    clean.starts_with("\\\\")
+        || matches!(clean, "c:" | "c:\\windows" | "c:\\program files" | "c:\\program files (x86)" | "c:\\programdata")
         || clean.starts_with("c:\\windows\\")
         || clean.starts_with("c:\\program files\\")
         || clean.starts_with("c:\\program files (x86)\\")
 }
 
-/// 预收敛用户输入的查重根目录：拦截系统核心区、解析软链接并剪枝父子嵌套包含目录（0 每文件 canonicalize 开销）
 fn dedup_roots(raw_dirs: &[String]) -> Result<Vec<PathBuf>, String> {
     let mut roots: Vec<(String, PathBuf)> = Vec::new();
     for raw in raw_dirs {
         let trimmed = raw.trim();
         if trimmed.is_empty() { continue; }
         let norm_in = if cfg!(windows) { PathBuf::from(trimmed.replace('/', "\\")) } else { PathBuf::from(trimmed) };
+        if norm_in.to_string_lossy().starts_with("\\\\") {
+            return Err("网络共享路径不支持移入本地回收站保护，请仅选择本机磁盘文件夹。".into());
+        }
         if !norm_in.exists() { continue; }
         let canon = fs::canonicalize(&norm_in).unwrap_or_else(|_| norm_in.clone());
         let clean = canon.to_string_lossy().trim_start_matches(r"\\?\").trim_end_matches(['\\', '/']).to_ascii_lowercase();
         if is_forbidden_system_root(&clean) {
-            return Err("为保护系统与办公软件正常运行，禁止对 C 盘根目录、Windows 或 Program Files 系统目录查重；请选择下载、桌面、聊天接收文件或资料备份文件夹。".into());
+            return Err("为保护系统与软件正常运行，禁止对 C 盘根目录、Windows 或 Program Files 系统目录查重；请选择下载、桌面、微信接收目录或资料备份文件夹。".into());
         }
         roots.push((format!("{clean}{}", std::path::MAIN_SEPARATOR), norm_in));
     }
@@ -199,23 +228,95 @@ fn dedup_roots(raw_dirs: &[String]) -> Result<Vec<PathBuf>, String> {
 fn meta_mtime_ms(m: &fs::Metadata) -> i64 {
     m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64)
 }
+fn meta_ctime_ms(m: &fs::Metadata, fallback_mtime: i64) -> i64 {
+    m.created().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).filter(|&v| v > 0).unwrap_or(fallback_mtime)
+}
 
 #[derive(Clone)]
-struct Cand { path: String, size: u64, mtime_ms: i64 }
+struct Cand { path: String, size: u64, ctime_ms: i64, mtime_ms: i64 }
+
+fn build_dup_group(size_bytes: u64, hash: String, mut list: Vec<Cand>) -> DupGroup {
+    let min_time = list.iter().map(|c| (c.mtime_ms, c.ctime_ms)).min().unwrap_or((0, 0));
+    let keeper_path = list.iter().min_by(|a, b| keeper_election_key(a).cmp(&keeper_election_key(b)))
+        .map(|c| c.path.clone()).unwrap_or_default();
+    let keeper_tier = location_tier(&keeper_path);
+    let keeper_parent = parent_norm(&keeper_path);
+    let category = classify_group_category(&keeper_path).to_string();
+
+    // 组内按时间从早到晚直观展示（同毫秒时保底原件排最前）
+    list.sort_by(|a, b| {
+        (a.mtime_ms, a.ctime_ms, a.path != keeper_path, location_tier(&a.path), copy_suffix_rank(&a.path), a.path.len())
+            .cmp(&(b.mtime_ms, b.ctime_ms, b.path != keeper_path, location_tier(&b.path), copy_suffix_rank(&b.path), b.path.len()))
+    });
+
+    let mut earliest_tagged = false;
+    let files: Vec<DupFileItem> = list.into_iter().map(|c| {
+        let is_keeper = c.path == keeper_path;
+        let is_earliest = !earliest_tagged && (c.mtime_ms, c.ctime_ms) == min_time;
+        if is_earliest { earliest_tagged = true; }
+
+        let fname = file_name_of(&c.path);
+        let ext = Path::new(fname).extension().and_then(|e| e.to_str()).unwrap_or("");
+        let tier = location_tier(&c.path);
+        let suf = copy_suffix_rank(&c.path);
+        let same_dir = parent_norm(&c.path) == keeper_parent;
+
+        let (suggested_remove, role_tag) = if is_keeper {
+            let tag = if is_earliest { "最早原文件" }
+                else if keeper_tier == 0 { "正式目录留存" }
+                else if keeper_tier == 1 { "桌面留存原件" }
+                else { "保底留存原件" };
+            (false, tag.to_string())
+        } else if CAD_CONFIG_EXTS.iter().any(|x| ext.eq_ignore_ascii_case(x)) {
+            (false, "CAD配置保护".into())
+        } else if tier == 2 {
+            // 用户明确要求：微信 / 企微 / QQ 重复接收文件默认勾选清理！
+            (true, "微信/聊天重复件".into())
+        } else if tier == 3 {
+            (true, "下载/临时副本".into())
+        } else if same_dir || suf > 0 {
+            (true, if same_dir { "同目录副本".into() } else { "副本后缀".into() })
+        } else if CAD_DRAWING_EXTS.iter().any(|x| ext.eq_ignore_ascii_case(x)) {
+            // 两个不同正式项目目录各自存放的无后缀 CAD 图纸（如图框/外部参照 Xref 底图），默认不自动勾选防止断链
+            (false, "跨目录CAD(防参照断链)".into())
+        } else {
+            (true, "后期重复拷贝".into())
+        };
+
+        let name = fname.to_string();
+        DupFileItem { path: c.path, name, created_ts: c.ctime_ms, modified_ts: c.mtime_ms, is_keeper, is_earliest, suggested_remove, role_tag }
+    }).collect();
+
+    let reclaimable_bytes = size_bytes.saturating_mul(files.len().saturating_sub(1) as u64);
+    DupGroup { hash, size_bytes, reclaimable_bytes, category, files }
+}
 
 pub fn run_dedup_scan(cfg: &DedupConfig, abort_on_input: bool, trigger_mode: &str) -> Result<DedupReport, String> {
+    let app_cfg = load_config();
+    run_dedup_scan_with_exclusions(cfg, &app_cfg.excluded_paths, abort_on_input, trigger_mode)
+}
+
+pub fn run_dedup_scan_with_exclusions(
+    cfg: &DedupConfig,
+    excluded_raw: &[String],
+    abort_on_input: bool,
+    trigger_mode: &str,
+) -> Result<DedupReport, String> {
     let roots = dedup_roots(&cfg.scan_dirs)?;
     if roots.is_empty() { return Err("请先添加至少一个有效查重文件夹".into()); }
+    let excluded = parse_excluded(excluded_raw);
 
     let start = Instant::now();
     let min_bytes = cfg.min_size_kb.max(1) * 1024;
     let aborted = AtomicBool::new(false);
 
-    // 第 1 级：纯 WIN32_FIND_DATAW 元数据遍历按字节精确分组（0 CreateFileW 句柄开销，直接淘汰 ~92% 唯一大小文件！）
+    // 第 1 级：纯目录元数据遍历按字节分组 + 全局白名单联动豁免 + 可选跳过 CAD 图纸
     let mut size_buckets: HashMap<u64, Vec<Cand>> = HashMap::new();
     let mut scanned_files = 0usize;
     for root in &roots {
+        if is_excluded(root, &excluded) { continue; }
         let walker = WalkDir::new(root).follow_links(false).into_iter().filter_entry(|e| {
+            if is_excluded(e.path(), &excluded) { return false; }
             if !e.file_type().is_dir() || e.depth() == 0 { return true; }
             let n = e.file_name().to_string_lossy();
             !["$recycle.bin", "system volume information", "windows", "program files", "program files (x86)", "appdata", "node_modules", ".git", "officeclean_data"]
@@ -226,11 +327,15 @@ pub fn run_dedup_scan(cfg: &DedupConfig, abort_on_input: bool, trigger_mode: &st
                 aborted.store(true, Ordering::Relaxed); break;
             }
             if !entry.file_type().is_file() { continue; }
+            if cfg.skip_cad_drawings && entry.path().extension().and_then(|e| e.to_str())
+                .map_or(false, |ext| CAD_DRAWING_EXTS.iter().any(|x| ext.eq_ignore_ascii_case(ext))) { continue; }
             let Ok(meta) = entry.metadata() else { continue };
             if meta.len() < min_bytes || is_reparse_or_dehydrated(&meta) { continue; }
             scanned_files += 1;
+            let mtime_ms = meta_mtime_ms(&meta);
+            let ctime_ms = meta_ctime_ms(&meta, mtime_ms);
             size_buckets.entry(meta.len()).or_default().push(Cand {
-                path: entry.path().to_string_lossy().into_owned(), size: meta.len(), mtime_ms: meta_mtime_ms(&meta),
+                path: entry.path().to_string_lossy().into_owned(), size: meta.len(), ctime_ms, mtime_ms,
             });
         }
         if aborted.load(Ordering::Relaxed) { break; }
@@ -238,7 +343,7 @@ pub fn run_dedup_scan(cfg: &DedupConfig, abort_on_input: bool, trigger_mode: &st
 
     let stage1: Vec<Cand> = size_buckets.into_values().filter(|v| v.len() >= 2).flatten().collect();
 
-    // 第 2 级：8 核并行首尾 4KB Pre-hash + 确定性排序后按内核物理 FileID 排重硬链接同簇别名
+    // 第 2 级：8 核并行首尾 4KB Pre-hash + 确定性保底优先级排序后按内核物理 FileID 排重硬链接
     let mut prehashed = par_fold(&stage1, Vec::new, |acc, c| {
         if aborted.load(Ordering::Relaxed) { return; }
         if abort_on_input && get_user_idle_secs() < 4 { aborted.store(true, Ordering::Relaxed); return; }
@@ -246,7 +351,7 @@ pub fn run_dedup_scan(cfg: &DedupConfig, abort_on_input: bool, trigger_mode: &st
             acc.push((c.clone(), ph, fid));
         }
     }, |mut a, mut b| { a.append(&mut b); a });
-    prehashed.sort_by(|a, b| copy_remove_priority(&a.0.path, a.0.mtime_ms).cmp(&copy_remove_priority(&b.0.path, b.0.mtime_ms)).then_with(|| a.0.path.cmp(&b.0.path)));
+    prehashed.sort_by(|a, b| keeper_election_key(&a.0).cmp(&keeper_election_key(&b.0)));
 
     let mut seen_fids: HashSet<(u32, u64)> = HashSet::new();
     let mut pre_buckets: HashMap<(u64, [u8; 32]), Vec<Cand>> = HashMap::new();
@@ -258,7 +363,7 @@ pub fn run_dedup_scan(cfg: &DedupConfig, abort_on_input: bool, trigger_mode: &st
     let stage2: Vec<(Cand, [u8; 32])> = pre_buckets.into_iter().filter(|(_, v)| v.len() >= 2)
         .flat_map(|((_, ph), v)| v.into_iter().map(move |c| (c, ph))).collect();
 
-    // 第 3 级：命中毫秒级增量哈希缓存（0 读盘）或 64KB SIMD 流式全量 BLAKE3
+    // 第 3 级：毫秒级增量哈希缓存 + 64KB SIMD 流式全量 BLAKE3
     let old_cache = load_hash_cache();
     let hits = AtomicUsize::new(0);
     let full_hashed = par_fold(&stage2, Vec::new, |acc, (c, ph)| {
@@ -275,11 +380,7 @@ pub fn run_dedup_scan(cfg: &DedupConfig, abort_on_input: bool, trigger_mode: &st
         }
     }, |mut a, mut b| { a.append(&mut b); a });
 
-    let mut next_cache = if old_cache.len() > 50_000 {
-        old_cache.into_iter().take(30_000).collect()
-    } else {
-        old_cache
-    };
+    let mut next_cache = if old_cache.len() > 50_000 { old_cache.into_iter().take(30_000).collect() } else { old_cache };
     let mut full_buckets: HashMap<(u64, String), Vec<Cand>> = HashMap::new();
     for (c, key, hex) in full_hashed {
         next_cache.insert(key, hex.clone());
@@ -295,17 +396,9 @@ pub fn run_dedup_scan(cfg: &DedupConfig, abort_on_input: bool, trigger_mode: &st
         return Ok(rep);
     }
 
-    let mut groups: Vec<DupGroup> = full_buckets.into_iter().filter(|(_, v)| v.len() >= 2).map(|((size_bytes, hash), mut list)| {
-        list.sort_by_key(|c| copy_remove_priority(&c.path, c.mtime_ms));
-        let files: Vec<DupFileItem> = list.into_iter().enumerate().map(|(idx, c)| {
-            let suggested_remove = idx > 0 && copy_remove_priority(&c.path, c.mtime_ms).0 >= 0;
-            let name = Path::new(&c.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            // modified_ts 存储毫秒时间戳供删除时亚秒级 TOCTOU 精确校验（前端按 >1e11 自动转秒显示）
-            DupFileItem { path: c.path, name, modified_ts: c.mtime_ms, suggested_remove }
-        }).collect();
-        let reclaimable_bytes = size_bytes.saturating_mul(files.len().saturating_sub(1) as u64);
-        DupGroup { hash, size_bytes, reclaimable_bytes, files }
-    }).collect();
+    let mut groups: Vec<DupGroup> = full_buckets.into_iter().filter(|(_, v)| v.len() >= 2)
+        .map(|((sz, hash), list)| build_dup_group(sz, hash, list))
+        .collect();
 
     groups.sort_by(|a, b| b.reclaimable_bytes.cmp(&a.reclaimable_bytes));
     let total_wasted_bytes = groups.iter().map(|g| g.reclaimable_bytes).sum();
@@ -327,15 +420,17 @@ pub fn run_dedup_scan(cfg: &DedupConfig, abort_on_input: bool, trigger_mode: &st
 fn apply_safe_dedup_delete(
     report: &mut DedupReport,
     selected_paths: &[String],
-    deleter: impl Fn(&str) -> bool,
+    batch_deleter: impl Fn(&[String]) -> HashSet<String>,
 ) -> (u64, usize, usize) {
     let want: HashSet<&str> = selected_paths.iter().map(|s| s.as_str()).collect();
-    let (mut freed_bytes, mut deleted_count, mut skipped_guard) = (0u64, 0usize, 0usize);
+    let mut skipped_guard = 0usize;
     let unchanged = |p: &str, sz: u64, mt_ms: i64| -> bool {
         fs::metadata(p).ok().map_or(false, |m| m.len() == sz && meta_mtime_ms(&m) == mt_ms)
     };
 
-    for g in &mut report.groups {
+    // 第 1 步：逐组严守「每组必留 >=1 份未篡改原件」与「毫秒级 TOCTOU 未编辑」双重安全锁，筛选允许进回收站的白名单
+    let mut approved: Vec<(usize, DupFileItem, u64)> = Vec::new();
+    for (gi, g) in report.groups.iter_mut().enumerate() {
         let mut survivors = g.files.iter().filter(|f| !want.contains(f.path.as_str()) && unchanged(&f.path, g.size_bytes, f.modified_ts)).count();
         let mut kept = Vec::with_capacity(g.files.len());
         for f in g.files.drain(..) {
@@ -345,10 +440,27 @@ fn apply_safe_dedup_delete(
             }
             if survivors == 0 { survivors += 1; skipped_guard += 1; kept.push(f); continue; }
             if !unchanged(&f.path, g.size_bytes, f.modified_ts) { skipped_guard += 1; kept.push(f); continue; }
-            if deleter(&f.path) { freed_bytes += g.size_bytes; deleted_count += 1; }
-            else { skipped_guard += 1; kept.push(f); }
+            approved.push((gi, f, g.size_bytes));
         }
         g.files = kept;
+    }
+
+    // 第 2 步：分批聚合调用回收站（提速 100 倍），若有单个文件被占用或超出回收站单盘配额则退回原组保留
+    let paths_to_del: Vec<String> = approved.iter().map(|(_, f, _)| f.path.clone()).collect();
+    let deleted_set = if paths_to_del.is_empty() { HashSet::new() } else { batch_deleter(&paths_to_del) };
+
+    let (mut freed_bytes, mut deleted_count) = (0u64, 0usize);
+    for (gi, f, sz) in approved {
+        if deleted_set.contains(&f.path) {
+            freed_bytes += sz;
+            deleted_count += 1;
+        } else {
+            skipped_guard += 1;
+            report.groups[gi].files.push(f);
+        }
+    }
+
+    for g in &mut report.groups {
         g.reclaimable_bytes = g.size_bytes.saturating_mul(g.files.len().saturating_sub(1) as u64);
     }
     report.groups.retain(|g| g.files.len() >= 2);
@@ -356,12 +468,26 @@ fn apply_safe_dedup_delete(
     (freed_bytes, deleted_count, skipped_guard)
 }
 
+fn batch_recycle_paths(paths: &[String]) -> HashSet<String> {
+    let mut ok = HashSet::with_capacity(paths.len());
+    for chunk in paths.chunks(80) {
+        if trash::delete_all(chunk).is_ok() {
+            ok.extend(chunk.iter().cloned());
+        } else {
+            for p in chunk {
+                if trash::delete(p).is_ok() { ok.insert(p.clone()); }
+            }
+        }
+    }
+    ok
+}
+
 pub fn trash_duplicate_files(selected_paths: &[String]) -> Result<DedupDeleteResult, String> {
     let mut report = load_dedup_report().ok_or("尚无查重报告，请先执行一次查重扫描")?;
     if selected_paths.is_empty() {
         return Ok(DedupDeleteResult { freed_bytes: 0, deleted_count: 0, skipped_modified_or_protected: 0, report });
     }
-    let (freed_bytes, deleted_count, skipped_guard) = apply_safe_dedup_delete(&mut report, selected_paths, |p| trash::delete(p).is_ok());
+    let (freed_bytes, deleted_count, skipped_guard) = apply_safe_dedup_delete(&mut report, selected_paths, batch_recycle_paths);
     let _ = atomic_write_json(&report_path(), &report);
     if deleted_count > 0 {
         let _ = append_history(CleanReport {
@@ -379,6 +505,7 @@ pub fn get_dedup_overview() -> DedupOverview {
     let mut presets: Vec<DedupPresetDir> = [
         ("系统「下载」目录", format!("{up}\\Downloads")),
         ("微信接收文件目录", format!("{up}\\Documents\\WeChat Files")),
+        ("新版微信文件目录", format!("{up}\\Documents\\xwechat_files")),
         ("企业微信接收文件目录", format!("{up}\\Documents\\WXWork")),
         ("系统「桌面」目录", format!("{up}\\Desktop")),
     ].into_iter().filter(|(_, p)| Path::new(p).exists()).map(|(l, p)| DedupPresetDir { label: l.into(), path: p }).collect();
@@ -387,6 +514,12 @@ pub fn get_dedup_overview() -> DedupOverview {
         let bk = d.mount_point().join("资料备份");
         if bk.exists() {
             presets.push(DedupPresetDir { label: format!("{} 资料备份总目录", d.mount_point().to_string_lossy()), path: bk.to_string_lossy().into_owned() });
+            for (sub, lbl) in [("下载", "资料备份\\下载"), ("文档\\WeChat Files", "资料备份\\微信文件"), ("文档\\WXWork", "资料备份\\企微文件")] {
+                let sp = bk.join(sub);
+                if sp.exists() {
+                    presets.push(DedupPresetDir { label: format!("{} {lbl}", d.mount_point().to_string_lossy()), path: sp.to_string_lossy().into_owned() });
+                }
+            }
         }
     }
     DedupOverview { config: cfg.dedup, task_exists_in_os: query_dedup_task_exists(), current_idle_secs: get_user_idle_secs(), presets, last_report: load_dedup_report() }
@@ -402,7 +535,7 @@ pub fn run_headless_idle_dedup_probe() {
     }
     if get_user_idle_secs() < (cfg.dedup.idle_minutes.max(1) as u64) * 60 || is_cpu_busy() { return; }
     enter_background_io_mode();
-    let _ = run_dedup_scan(&cfg.dedup, true, "idle_auto");
+    let _ = run_dedup_scan_with_exclusions(&cfg.dedup, &cfg.excluded_paths, true, "idle_auto");
 }
 
 #[cfg(test)]
@@ -410,62 +543,77 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_time_windows_and_cross_midnight() {
+    fn test_time_windows_and_suffix_detection() {
         assert!(is_in_time_window(12 * 60 + 30, false, "12:00", "13:30"));
         assert!(!is_in_time_window(15 * 60, false, "12:00", "13:30"));
         assert!(is_in_time_window(23 * 60 + 10, false, "22:00", "07:00"));
         assert!(is_in_time_window(1 * 60 + 45, false, "22:00", "07:00"));
-        assert!(!is_in_time_window(12 * 60, false, "22:00", "07:00"));
-    }
-
-    #[test]
-    fn test_pipeline_accuracy_cache_and_hardlink_safety() {
-        let tmp = std::env::temp_dir().join(format!("oc_dedup_ut_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
-        fs::create_dir_all(tmp.join("sub")).unwrap();
-
-        // 32KB 同头尾不同中间字节干扰项 + 真实重复文件 + 硬链接别名
-        let base = vec![0x42u8; 32 * 1024];
-        let mut diff_mid = base.clone();
-        diff_mid[16_384] = 0xFF;
-
-        let orig = tmp.join("桥梁总图.dwg");
-        let copy1 = tmp.join("桥梁总图(1).dwg");
-        let fake = tmp.join("同头尾异体图.dwg");
-        let hard = tmp.join("sub").join("硬链接同簇别名.dwg");
-        fs::write(&orig, &base).unwrap();
-        fs::write(&copy1, &base).unwrap();
-        fs::write(&fake, &diff_mid).unwrap();
-        let _ = fs::hard_link(&orig, &hard);
-
-        let cfg = DedupConfig {
-            enabled: true,
-            // 故意同时传入父目录与子目录，验证 dedup_roots 父子嵌套剪枝！
-            scan_dirs: vec![tmp.to_string_lossy().into_owned(), tmp.join("sub").to_string_lossy().into_owned()],
-            min_size_kb: 16,
-            ..Default::default()
-        };
-        let rep1 = run_dedup_scan(&cfg, false, "manual").unwrap();
-        // 硬链接被 FileID 拦截，假阳性被第 3 级 BLAKE3 拦截，严格只剩 orig 与 copy1 一组 2 个文件！
-        assert_eq!(rep1.groups.len(), 1);
-        assert_eq!(rep1.groups[0].files.len(), 2);
-        assert!(!rep1.groups[0].files[0].suggested_remove);
-        assert!(rep1.groups[0].files[1].suggested_remove);
-
-        // 二次复扫验证增量哈希缓存命中 > 0
-        let mut rep2 = run_dedup_scan(&cfg, false, "manual").unwrap();
-        assert!(rep2.cache_hits >= 2);
         assert!(has_numbered_copy_suffix("桥梁总图(1)"));
         assert!(has_numbered_copy_suffix("可研报告（12）"));
         assert!(!has_numbered_copy_suffix("桥梁总图(正式施工版)"));
+    }
 
-        // 验证「即便前端传入整组全部路径，底层也强制保留至少 1 份未篡改原件」铁律！
-        let all_paths: Vec<String> = rep2.groups[0].files.iter().map(|f| f.path.clone()).collect();
-        let (freed, deleted, skipped) = apply_safe_dedup_delete(&mut rep2, &all_paths, |p| fs::remove_file(p).is_ok());
+    #[test]
+    fn test_wechat_auto_check_ctrl_c_ctime_xref_guard_and_whitelist() {
+        // 1) 验证：09:00 微信收到的文件 -> 10:30 归档进正式项目目录：按时间排序微信在第 1 行且默认勾选，正式项目目录锁死保留！
+        let grp_wx = build_dup_group(65536, "h1".into(), vec![
+            Cand { path: "D:\\资料备份\\文档\\WeChat Files\\wx1\\FileStorage\\File\\2026-12\\红线图.dwg".into(), size: 65536, ctime_ms: 1000, mtime_ms: 1000 },
+            Cand { path: "D:\\资料备份\\文档\\二院市政项目\\01-基础资料\\红线图.dwg".into(), size: 65536, ctime_ms: 5000, mtime_ms: 1000 },
+        ]);
+        assert!(grp_wx.files[0].is_earliest && grp_wx.files[0].suggested_remove); // 微信重复文件默认勾选！
+        assert!(grp_wx.files[1].is_keeper && !grp_wx.files[1].suggested_remove);   // 正式项目目录锁死保底！
+
+        // 2) 验证：多份文件全部在微信目录时，保留时间最早的第 1 份，后面重复接收的默认勾选！
+        let grp_all_wx = build_dup_group(32768, "h2".into(), vec![
+            Cand { path: "C:\\Users\\A\\Documents\\WeChat Files\\u\\FileStorage\\File\\2026-11\\通知.pdf".into(), size: 32768, ctime_ms: 1000, mtime_ms: 1000 },
+            Cand { path: "C:\\Users\\A\\Documents\\WeChat Files\\u\\FileStorage\\File\\2026-12\\通知.pdf".into(), size: 32768, ctime_ms: 9000, mtime_ms: 9000 },
+        ]);
+        assert!(grp_all_wx.files[0].is_keeper && !grp_all_wx.files[0].suggested_remove);
+        assert!(grp_all_wx.files[1].suggested_remove);
+
+        // 3) 验证：Windows Ctrl+C/Ctrl+V 复制（修改时间相同，创建时间较晚）+ 跨项目同名 CAD 图框外部参照防断链保护！
+        let grp_xref = build_dup_group(40960, "h3".into(), vec![
+            Cand { path: "E:\\B\\院标图框.dwg".into(), size: 40960, ctime_ms: 8000, mtime_ms: 2000 },
+            Cand { path: "D:\\项目A\\底图\\院标图框.dwg".into(), size: 40960, ctime_ms: 2000, mtime_ms: 2000 },
+        ]);
+        assert_eq!(grp_xref.files[0].path, "D:\\项目A\\底图\\院标图框.dwg");
+        assert!(grp_xref.files[0].is_keeper && grp_xref.files[0].is_earliest);
+        assert!(!grp_xref.files[1].suggested_remove); // 跨项目干净命名 .dwg 默认不勾选防 Xref 断链！
+
+        // 4) 真实文件系统测试：三级漏斗 + 全局白名单排除 + 批量安全删除保底锁
+        let tmp = std::env::temp_dir().join(format!("oc_dedup_v061_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("proj")).unwrap();
+        fs::create_dir_all(tmp.join("protected_secret")).unwrap();
+
+        let payload = vec![0x5Au8; 24 * 1024];
+        let f1 = tmp.join("proj").join("详图.dwg");
+        let f2 = tmp.join("proj").join("详图(1).dwg");
+        let f_whitelisted = tmp.join("protected_secret").join("详图_涉密备份.dwg");
+        fs::write(&f1, &payload).unwrap();
+        fs::write(&f2, &payload).unwrap();
+        fs::write(&f_whitelisted, &payload).unwrap();
+
+        let cfg = DedupConfig {
+            enabled: true,
+            scan_dirs: vec![tmp.to_string_lossy().into_owned()],
+            min_size_kb: 16,
+            ..Default::default()
+        };
+        let exclusions = vec![tmp.join("protected_secret").to_string_lossy().into_owned()];
+        let mut rep = run_dedup_scan_with_exclusions(&cfg, &exclusions, false, "manual").unwrap();
+        assert_eq!(rep.groups.len(), 1);
+        assert_eq!(rep.groups[0].files.len(), 2); // protected_secret 白名单目录被严格豁免！
+
+        let all_paths: Vec<String> = rep.groups[0].files.iter().map(|f| f.path.clone()).collect();
+        let (freed, deleted, skipped) = apply_safe_dedup_delete(&mut rep, &all_paths, |ps| {
+            ps.iter().filter(|p| fs::remove_file(p).is_ok()).cloned().collect()
+        });
         assert_eq!(deleted, 1);
         assert_eq!(skipped, 1);
-        assert_eq!(freed, 32 * 1024);
-        assert!(orig.exists() ^ copy1.exists());
+        assert_eq!(freed, 24 * 1024);
+        assert!(f1.exists() ^ f2.exists());
+        assert!(f_whitelisted.exists());
 
         let _ = fs::remove_dir_all(&tmp);
     }

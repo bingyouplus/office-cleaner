@@ -101,6 +101,8 @@ async fn get_storage_advisors() -> Result<Vec<OfficeStorageAdvisorItem>, String>
 }
 #[tauri::command]
 fn open_in_explorer(path: String) -> Result<(), String> { system::reveal_in_explorer(&path) }
+#[tauri::command]
+async fn pick_folders_dialog() -> Result<Vec<String>, String> { bg(system::pick_folders).await }
 
 #[tauri::command]
 async fn get_wps_relocation() -> Result<WpsRelocationOverview, String> { bg(wps::inspect_wps_relocation).await }
@@ -150,7 +152,7 @@ pub fn run() {
             get_rules_catalog, get_disk_overview, scan_junk, clean_selected,
             get_app_config, update_app_config, get_schedule_info, save_schedule,
             repair_schedule_path, get_clean_history, scan_large_files,
-            get_storage_advisors, open_in_explorer, get_wps_relocation,
+            get_storage_advisors, open_in_explorer, pick_folders_dialog, get_wps_relocation,
             relocate_wps_dir, repair_wps_junction, get_user_folders_status,
             relocate_user_folders, get_dedup_state, save_dedup_settings,
             run_dedup_now, delete_dedup_files,

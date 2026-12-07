@@ -1,7 +1,7 @@
 use crate::models::{resolve_data_dir, DiskSpaceInfo, OfficeStorageAdvisorItem, RunningAppAlert, TargetDriveOption};
 use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use sysinfo::{Disks, ProcessesToUpdate, System};
 use walkdir::WalkDir;
@@ -146,6 +146,30 @@ pub fn copy_dir_parallel_verified(
         return Err(first_err.into_inner().ok().flatten().unwrap_or_else(|| "拷贝完整性校验未通过".into()));
     }
     Ok((copied_cnt, copied_bytes))
+}
+
+pub fn parse_excluded(raw: &[String]) -> Vec<Vec<String>> {
+    raw.iter()
+        .map(|s| Path::new(s.trim()).components().filter_map(|c| (!matches!(c, Component::RootDir)).then(|| c.as_os_str().to_string_lossy().into_owned())).collect::<Vec<_>>())
+        .filter(|v| !v.is_empty())
+        .collect()
+}
+
+pub fn is_excluded(path: &Path, excluded: &[Vec<String>]) -> bool {
+    excluded.iter().any(|ex| {
+        let mut it = path.components().filter(|c| !matches!(c, Component::RootDir));
+        ex.iter().all(|seg| it.next().map_or(false, |c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(seg)))
+    })
+}
+
+pub fn pick_folders() -> Vec<String> {
+    rfd::FileDialog::new()
+        .set_title("选择文件夹（可按住 Ctrl 或 Shift 多选）")
+        .pick_folders()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| p.to_string_lossy().trim_start_matches(r"\\?\").to_string())
+        .collect()
 }
 
 pub fn read_junction_target(path: &Path) -> Option<String> {

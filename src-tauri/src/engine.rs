@@ -5,13 +5,14 @@ use crate::models::{
 use crate::rules::{builtin_rules, PROTECTED_EXTS};
 use crate::system::{
     detect_office_running_alerts, empty_c_recycle_bin, get_running_process_names,
-    is_reparse_or_cloud_meta, locked_root_file_size, par_fold, query_c_recycle_bin,
+    is_excluded, is_reparse_or_cloud_meta, locked_root_file_size, par_fold, parse_excluded,
+    query_c_recycle_bin,
 };
 use chrono::Local;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use walkdir::WalkDir;
 
@@ -111,20 +112,6 @@ fn has_suffix_ci(text: &str, suf: &str) -> bool {
 fn has_prefix_ci(text: &str, pre: &str) -> bool {
     let (tb, pb) = (text.as_bytes(), pre.as_bytes());
     tb.len() >= pb.len() && tb[..pb.len()].eq_ignore_ascii_case(pb)
-}
-
-fn parse_excluded(raw: &[String]) -> Vec<Vec<String>> {
-    raw.iter()
-        .map(|s| Path::new(s.trim()).components().filter_map(|c| (!matches!(c, Component::RootDir)).then(|| c.as_os_str().to_string_lossy().into_owned())).collect::<Vec<_>>())
-        .filter(|v| !v.is_empty())
-        .collect()
-}
-
-fn is_excluded(path: &Path, excluded: &[Vec<String>]) -> bool {
-    excluded.iter().any(|ex| {
-        let mut it = path.components().filter(|c| !matches!(c, Component::RootDir));
-        ex.iter().all(|seg| it.next().map_or(false, |c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(seg)))
-    })
 }
 
 #[inline]

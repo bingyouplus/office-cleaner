@@ -1,6 +1,6 @@
 [package]
 name = "office-cleaner"
-version = "0.6.0-beta.1"
+version = "0.6.1-beta.1"
 description = "面向 CAD / WPS / Office 办公人群的高性能 Windows C盘定期清理、资料无损搬家与闲时查重工具"
 authors = ["OfficeClean"]
 edition = "2021"
@@ -22,6 +22,7 @@ sysinfo = "0.33"
 trash = "5"
 chrono = { version = "0.4", features = ["serde"] }
 blake3 = "1"
+rfd = "0.15"
 
 [target.'cfg(windows)'.dependencies]
 junction = "1.2"

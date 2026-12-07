@@ -4,11 +4,11 @@ import {
   Files, FolderOpen, HardDrive, History, Plus, RefreshCw, Search, ShieldCheck, Sparkles, Trash2, Wrench,
 } from "lucide-react";
 import {
-  api, CATEGORIES, fmtBytes, fmtDate, RISKS, TRIGGER_LABELS, WEEKDAYS,
-  type AppConfig, type CleanReport, type CleanRule, type DedupConfig, type DedupOverview,
-  type DedupReport, type DiskSpaceInfo, type LargeFileEntry, type OfficeStorageAdvisorItem,
-  type RuleCategory, type RuleScanResult, type ScanSummary, type ScheduleConfig,
-  type ScheduleStatus, type UserFoldersOverview, type WpsRelocationOverview,
+  api, CATEGORIES, DEDUP_CATS, fmtBytes, fmtDate, fmtDateTime, RISKS, TRIGGER_LABELS, WEEKDAYS,
+  type AppConfig, type CleanReport, type CleanRule, type DedupCat, type DedupConfig,
+  type DedupOverview, type DedupReport, type DiskSpaceInfo, type LargeFileEntry,
+  type OfficeStorageAdvisorItem, type RuleCategory, type RuleScanResult, type ScanSummary,
+  type ScheduleConfig, type ScheduleStatus, type UserFoldersOverview, type WpsRelocationOverview,
 } from "./core";
 
 type Tab = "clean" | "schedule" | "advisor" | "dedup" | "history";
@@ -16,7 +16,7 @@ type Tab = "clean" | "schedule" | "advisor" | "dedup" | "history";
 const buildSmartDedupSet = (rep: DedupReport | null): Set<string> => {
   const next = new Set<string>();
   for (const g of rep?.groups ?? []) {
-    const picks = g.files.filter((f) => f.suggestedRemove);
+    const picks = g.files.filter((f) => f.suggestedRemove && !f.isKeeper);
     (picks.length >= g.files.length ? picks.slice(1) : picks).forEach((f) => next.add(f.path));
   }
   return next;
@@ -69,6 +69,8 @@ export const App: React.FC = () => {
   const [dedupReport, setDedupReport] = useState<DedupReport | null>(null);
   const [dedupSelected, setDedupSelected] = useState<Set<string>>(new Set());
   const [dedupDirInput, setDedupDirInput] = useState("");
+  const [dedupCat, setDedupCat] = useState<DedupCat>("all");
+  const [dedupLimit, setDedupLimit] = useState(80);
   const [dedupMsg, setDedupMsg] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<{ prof?: boolean; wps?: boolean; dedup?: boolean }>({});
 
@@ -128,11 +130,14 @@ export const App: React.FC = () => {
   const toggleSet = (setter: React.Dispatch<React.SetStateAction<Set<string>>>, id: string) =>
     setter((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n; });
 
-  const addDedupDir = (raw: string) => {
-    const v = raw.trim();
-    if (v && draftDedup && !draftDedup.scanDirs.some((x) => x.toLowerCase() === v.toLowerCase())) {
-      setDraftDedup({ ...draftDedup, scanDirs: [...draftDedup.scanDirs, v] });
+  const addDedupDirs = (dirs: string[]) => {
+    if (!draftDedup || !dirs.length) return;
+    const next = [...draftDedup.scanDirs];
+    for (const raw of dirs) {
+      const v = raw.trim();
+      if (v && !next.some((x) => x.toLowerCase() === v.toLowerCase())) next.push(v);
     }
+    setDraftDedup({ ...draftDedup, scanDirs: next });
   };
 
   const selectedBytes = useMemo(() => (summary ? summary.results.filter((r) => selected.has(r.rule.id)).reduce((s, r) => s + r.totalBytes, 0) : 0), [summary, selected]);
@@ -142,6 +147,20 @@ export const App: React.FC = () => {
     for (const g of dedupReport?.groups ?? []) for (const f of g.files) if (dedupSelected.has(f.path)) { count++; bytes += g.sizeBytes; }
     return { count, bytes };
   }, [dedupReport, dedupSelected]);
+
+  const dedupCatCounts = useMemo(() => {
+    const c: Record<string, number> = { all: dedupReport?.groups.length ?? 0 };
+    for (const g of dedupReport?.groups ?? []) {
+      const k = g.category || "other";
+      c[k] = (c[k] ?? 0) + 1;
+    }
+    return c;
+  }, [dedupReport]);
+
+  const filteredDedupGroups = useMemo(
+    () => (dedupReport?.groups ?? []).filter((g) => dedupCat === "all" || (g.category || "other") === dedupCat),
+    [dedupReport, dedupCat]
+  );
 
   const grouped = useMemo(() => {
     const base: RuleScanResult[] = summary ? summary.results
@@ -237,7 +256,7 @@ export const App: React.FC = () => {
           <ActionBanner
             cls="bn-info" icon={<Files size={16} />} actionLabel="查看重复文件"
             title={`查重报告待审阅：发现 ${dedupReport.groups.length} 组完全相同的重复文件，预计可省 ${fmtBytes(wastedDedupBytes)}！`}
-            sub="后台仅生成报告不自动删文件；每组强制保底留存原件，清理副本走系统回收站。"
+            sub="后台仅生成报告不自动删文件；优先保留正式目录与最早原文件，微信重复文件已智能预选。"
             onAction={() => setTab("dedup")} onDismiss={() => setDismissed((p) => ({ ...p, dedup: true }))}
           />
         )}
@@ -608,19 +627,25 @@ export const App: React.FC = () => {
                 <div>
                   <div className="row">
                     <Files size={17} color="#2563eb" />
-                    <b style={{ fontSize: 15.5 }}>自定义闲时重复文件查重（三级漏斗 + BLAKE3 100% 字节级精确比对）</b>
+                    <b style={{ fontSize: 15.5 }}>自定义闲时重复文件查重（三级漏斗 + 双时间戳认原件 + 微信重复件自动预选）</b>
                     <span className={`badge ${dedupInfo?.taskExistsInOs ? "b-safe" : "b-gray"}`}>{dedupInfo?.taskExistsInOs ? "闲时探针已激活" : "仅手动查重"}</span>
                   </div>
-                  <div className="sub">按「字节大小 → 首尾 4KB 预哈希 + 物理硬链接排重 → 增量缓存 + 全量 BLAKE3」极速筛查；<b>闲时后台只生成报告绝不自动删文件</b>，动一下鼠标 &lt;10ms 立即暂停续存。</div>
+                  <div className="sub">按「字节大小 → 首尾 4KB 预哈希 + 硬链接排重 → 增量缓存 + 全量 BLAKE3」筛查；<b>自动豁免全局白名单目录</b>，动一下鼠标 &lt;10ms 无感暂停续存。</div>
                 </div>
               </div>
               {dedupMsg && <div className="banner bn-ok"><CheckCircle2 size={17} /><span>{dedupMsg}</span></div>}
               {draftDedup && (
                 <div className="item-box col">
-                  <label className="row" style={{ fontWeight: 700, cursor: "pointer" }}>
-                    <input type="checkbox" className="chk" checked={draftDedup.enabled} onChange={(e) => setDraftDedup({ ...draftDedup, enabled: e.target.checked })} />
-                    <span>启用闲时后台无感自动查重（0 常驻内存，满足空闲时段与键鼠空闲阈值后以最低磁盘 I/O 运行）</span>
-                  </label>
+                  <div className="row-sb">
+                    <label className="row" style={{ fontWeight: 700, cursor: "pointer" }}>
+                      <input type="checkbox" className="chk" checked={draftDedup.enabled} onChange={(e) => setDraftDedup({ ...draftDedup, enabled: e.target.checked })} />
+                      <span>启用闲时后台无感自动查重（0 常驻内存，仅生成报告绝不自动删文件）</span>
+                    </label>
+                    <label className="row sub" style={{ cursor: "pointer" }}>
+                      <input type="checkbox" className="chk" checked={Boolean(draftDedup.skipCadDrawings)} onChange={(e) => setDraftDedup({ ...draftDedup, skipCadDrawings: e.target.checked })} />
+                      <span>直接跳过 CAD/BIM 图纸 (.dwg/.dxf/.rvt)</span>
+                    </label>
+                  </div>
                   <div className="grid">
                     <div className="field">
                       <label>允许查重时间窗口</label>
@@ -644,7 +669,7 @@ export const App: React.FC = () => {
                       <input type="number" className="inp" min={3} max={240} value={draftDedup.idleMinutes} onChange={(e) => setDraftDedup({ ...draftDedup, idleMinutes: Math.min(240, Math.max(3, Number(e.target.value) || 20)) })} />
                     </div>
                     <div className="field">
-                      <label>最小查重文件体积（过滤零碎配置小文件）</label>
+                      <label>最小查重文件体积（过滤零碎小文件）</label>
                       <select className="inp" value={draftDedup.minSizeKb} onChange={(e) => setDraftDedup({ ...draftDedup, minSizeKb: Number(e.target.value) })}>
                         <option value={100}>大于 100 KB</option><option value={1024}>大于 1 MB（推荐）</option>
                         <option value={5120}>大于 5 MB</option><option value={20480}>大于 20 MB</option>
@@ -653,20 +678,23 @@ export const App: React.FC = () => {
                     </div>
                   </div>
                   <div className="col" style={{ marginTop: 6 }}>
-                    <label style={{ fontSize: 12.5, fontWeight: 600, color: "var(--tx2)" }}>指定查重文件夹（自动剪枝父子重复包含目录与目录软链接）：</label>
+                    <label style={{ fontSize: 12.5, fontWeight: 600, color: "var(--tx2)" }}>指定查重文件夹（自动剪枝父子嵌套目录与目录软链接）：</label>
                     {dedupInfo && dedupInfo.presets.length > 0 && (
                       <div className="row">
                         <span className="xs">快捷添加重灾区：</span>
                         {dedupInfo.presets.map((p) => (
-                          <button key={p.path} className="btn btn-o btn-s" onClick={() => addDedupDir(p.path)}><Plus size={12} /><span>{p.label}</span></button>
+                          <button key={p.path} className="btn btn-o btn-s" onClick={() => addDedupDirs([p.path])}><Plus size={12} /><span>{p.label}</span></button>
                         ))}
                       </div>
                     )}
                     <div className="row">
-                      <input className="inp" style={{ flex: 1 }} placeholder="输入或粘贴待查重文件夹路径，如 D:\资料备份 或 E:\项目图纸归档" value={dedupDirInput} onChange={(e) => setDedupDirInput(e.target.value)} />
-                      <button className="btn btn-o" onClick={() => { addDedupDir(dedupDirInput); setDedupDirInput(""); }}>添加目录</button>
+                      <button className="btn btn-p btn-s" style={{ padding: "7px 12px" }} onClick={async () => {
+                        try { addDedupDirs(await api.pickFoldersDialog()); } catch (e) { setErr(`打开文件夹选择器失败：${String(e)}`); }
+                      }}><FolderOpen size={14} /><span>浏览选择文件夹…</span></button>
+                      <input className="inp" style={{ flex: 1 }} placeholder="或直接粘贴文件夹路径，如 D:\资料备份 或 E:\项目图纸归档" value={dedupDirInput} onChange={(e) => setDedupDirInput(e.target.value)} />
+                      <button className="btn btn-o" onClick={() => { addDedupDirs([dedupDirInput]); setDedupDirInput(""); }}>手动添加</button>
                     </div>
-                    {!draftDedup.scanDirs.length ? <div className="xs">尚未添加查重目录，请点击上方快捷按钮或输入文件夹路径。</div> : draftDedup.scanDirs.map((dir) => (
+                    {!draftDedup.scanDirs.length ? <div className="xs">尚未添加查重目录，请点击「浏览选择文件夹…」或上方快捷预设按钮。</div> : draftDedup.scanDirs.map((dir) => (
                       <div className="item-box row-sb" style={{ background: "#fff", padding: "7px 11px" }} key={dir}>
                         <span className="mono">{dir}</span>
                         <div className="row">
@@ -677,7 +705,7 @@ export const App: React.FC = () => {
                     ))}
                   </div>
                   <div className="row-sb" style={{ marginTop: 6 }}>
-                    <span className="xs">安全铁律：禁止扫 Windows 系统目录；CAD 线宽与字体 (.ctb/.shx) 默认不自动勾选。</span>
+                    <span className="xs">原件留存策略：正式项目目录 &gt; 桌面 &gt; 微信/企微 &gt; 下载临时区；同级按最早修改+创建时间留存原件，微信重复件默认勾选，跨项目同名 CAD 图框默认防断链保护。</span>
                     <div className="row">
                       <button className="btn btn-o" disabled={busy !== ""} onClick={() => void runAct("dedup", "保存查重设置失败", async () => {
                         setDedupMsg(null);
@@ -686,7 +714,7 @@ export const App: React.FC = () => {
                         setDedupMsg(st.config.enabled && st.config.scanDirs.length > 0 ? "已保存并激活 Windows 闲时无感查重探针！" : "已保存查重配置（后台自动查重已关闭）。");
                       })}><CalendarClock size={15} /><span>{busy === "dedup" ? "处理中..." : "保存闲时规则"}</span></button>
                       <button className="btn btn-p" disabled={busy !== "" || !draftDedup.scanDirs.length} onClick={() => void runAct("dedup", "查重扫描中止", async () => {
-                        setDedupMsg(null);
+                        setDedupMsg(null); setDedupCat("all"); setDedupLimit(80);
                         const rep = await api.runDedupNow(draftDedup);
                         setDedupReport(rep); setDedupSelected(buildSmartDedupSet(rep));
                         const st = await api.getDedupState(); if (st) { setDedupInfo(st); setDraftDedup(st.config); }
@@ -710,21 +738,36 @@ export const App: React.FC = () => {
                       </>
                     )}
                   </div>
-                  <div className="sub">每组强制锁定<b>至少保留 1 份原件</b>（最早创建、无数字副本后缀优先留存）；删除操作统一走系统回收站且校验毫秒时间戳防篡改误删。</div>
+                  <div className="sub">组内按<b>时间先后从早到晚</b>展示（精确到秒）；自动锁死保留<b>正式目录或最早第 1 份原文件</b>，微信/下载重复件默认勾选，跨目录同名 CAD 图纸默认黄牌保护防外部参照断链。</div>
                 </div>
                 {dedupReport && dedupReport.groups.length > 0 && (
                   <div className="row">
-                    <button className="btn btn-o btn-s" onClick={() => setDedupSelected(buildSmartDedupSet(dedupReport))}>智能勾选副本（每组必留1份）</button>
+                    <button className="btn btn-o btn-s" onClick={() => setDedupSelected(buildSmartDedupSet(dedupReport))}>智能勾选副本（含微信重复件）</button>
                     <button className="btn btn-o btn-s" onClick={() => setDedupSelected(new Set())}>全不选</button>
                   </div>
                 )}
               </div>
+
+              {dedupReport && dedupReport.groups.length > 0 && (
+                <div className="row">
+                  {DEDUP_CATS.map(([key, label]) => {
+                    const cnt = dedupCatCounts[key] ?? 0;
+                    if (key !== "all" && cnt === 0) return null;
+                    return (
+                      <button key={key} className={`btn btn-s ${dedupCat === key ? "btn-p" : "btn-o"}`} onClick={() => { setDedupCat(key); setDedupLimit(80); }}>
+                        <span>{label} ({cnt})</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               {dedupReport?.interruptedByUser && <div className="banner bn-info"><span>💡 上次闲时扫描期间检测到您操作键鼠，已在 10ms 内自动无感暂停并保存增量哈希断点，下次空闲将继续完成。</span></div>}
               {!dedupReport ? <div className="xs">暂无查重报告。配置好上方查重目录后，可等待电脑空闲自动生成，或点击「立即扫描查重」。</div>
                 : !dedupReport.groups.length ? <div className="banner bn-ok"><CheckCircle2 size={17} /><span>所选文件夹非常干净，未发现任何完全相同的重复文件（已扫描 {dedupReport.scannedFiles} 个达标文件）。</span></div>
                 : (
                 <>
-                  {dedupReport.groups.map((g, gi) => {
+                  {filteredDedupGroups.slice(0, dedupLimit).map((g, gi) => {
                     const uncheckedCnt = g.files.filter((x) => !dedupSelected.has(x.path)).length;
                     return (
                       <div className="cat" key={`${g.hash}-${gi}`}>
@@ -734,16 +777,19 @@ export const App: React.FC = () => {
                         </div>
                         {g.files.map((f) => {
                           const checked = dedupSelected.has(f.path), lockSurvivor = !checked && uncheckedCnt <= 1;
+                          const isCautionRole = f.roleTag.includes("防参照断链") || f.roleTag.includes("CAD配置");
+                          const showCreatedDiff = f.createdTs > 0 && Math.abs(f.createdTs - f.modifiedTs) >= 2000;
                           return (
-                            <div className="rule row-sb" style={{ padding: "9px 14px" }} key={f.path}>
+                            <div className="rule row-sb" style={{ padding: "9px 14px", background: lockSurvivor ? "#f0fdf4" : undefined }} key={f.path}>
                               <label className="row" style={{ flex: 1, minWidth: 0, cursor: lockSurvivor ? "not-allowed" : "pointer", flexWrap: "nowrap" }} title={lockSurvivor ? "每组强制保留至少 1 份原件；如需改删此文件，请先取消同组其他勾选" : ""}>
                                 <input type="checkbox" className="chk" checked={checked} disabled={lockSurvivor} onChange={() => toggleSet(setDedupSelected, f.path)} />
                                 <div style={{ minWidth: 0 }}>
                                   <div className="row">
                                     <b>{f.name}</b>
                                     <span className={`badge ${checked ? "b-warn" : "b-safe"}`}>{checked ? "待移入回收站" : lockSurvivor ? "保留原件（保底锁）" : "保留"}</span>
-                                    {f.suggestedRemove && <span className="badge b-gray">副本特征</span>}
-                                    <span className="xs">{fmtDate(f.modifiedTs)}</span>
+                                    {f.isEarliest && <span className="badge b-safe">最早时间</span>}
+                                    {f.roleTag && <span className={`badge ${isCautionRole ? "b-warn" : "b-gray"}`}>{f.roleTag}</span>}
+                                    <span className="xs">修改: {fmtDateTime(f.modifiedTs)}{showCreatedDiff ? ` · 创建: ${fmtDateTime(f.createdTs)}` : ""}</span>
                                   </div>
                                   <div className="mono">{f.path}</div>
                                 </div>
@@ -755,8 +801,21 @@ export const App: React.FC = () => {
                       </div>
                     );
                   })}
+
+                  {filteredDedupGroups.length > dedupLimit && (
+                    <button className="btn btn-o" style={{ alignSelf: "center" }} onClick={() => setDedupLimit((n) => n + 100)}>
+                      加载更多重复组（当前显示 {dedupLimit} / 共 {filteredDedupGroups.length} 组）
+                    </button>
+                  )}
+
+                  {dedupSelStats.bytes >= 4 * 1024 * 1024 * 1024 && (
+                    <div className="banner bn-warn">
+                      <span>⚠️ 已选副本总体积超过 4 GB：若超过单个磁盘分区的 Windows 回收站最大配额上限，超出配额的大文件将被系统自动拒绝并安全跳过（不会直接永久硬删）。</span>
+                    </div>
+                  )}
+
                   <div className="foot-bar row-sb">
-                    <span className="sub">🛡️ 双重防呆保护：每组必留 ≥1 份未改动原件 + 全部移入 Windows 回收站可随时还原</span>
+                    <span className="sub">🛡️ 双重防呆保护：每组必留 ≥1 份未改动原件 + 批量移入 Windows 回收站可随时还原</span>
                     <div className="row">
                       <span>已选 {dedupSelStats.count} 项副本，预计释放：<b style={{ fontSize: 16, color: "var(--ok)" }}>{fmtBytes(dedupSelStats.bytes)}</b></span>
                       <button className="btn btn-ok" disabled={!dedupSelStats.count || busy !== ""} onClick={() => void runAct("dedupDel", "清理重复文件出错", async () => {
@@ -764,9 +823,9 @@ export const App: React.FC = () => {
                         const res = await api.deleteDedupFiles(Array.from(dedupSelected));
                         setDedupReport(res.report); setDedupSelected(buildSmartDedupSet(res.report));
                         setDedupInfo((p) => (p ? { ...p, lastReport: res.report } : p));
-                        setDedupMsg(`已安全移入系统回收站 ${res.deletedCount} 个副本，释放空间 ${fmtBytes(res.freedBytes)}${res.skippedModifiedOrProtected > 0 ? `（自动保护跳过 ${res.skippedModifiedOrProtected} 个近期变动或保底原件）` : ""}！`);
+                        setDedupMsg(`已安全移入系统回收站 ${res.deletedCount} 个副本，释放空间 ${fmtBytes(res.freedBytes)}${res.skippedModifiedOrProtected > 0 ? `（自动保护跳过 ${res.skippedModifiedOrProtected} 个近期变动、保底原件或超回收站配额项）` : ""}！`);
                         await syncDiskAndHist();
-                      })}><Trash2 size={15} /><span>{busy === "dedupDel" ? "正在移入回收站..." : "将所选副本移入回收站"}</span></button>
+                      })}><Trash2 size={15} /><span>{busy === "dedupDel" ? "正在批量移入回收站..." : "将所选副本移入回收站"}</span></button>
                     </div>
                   </div>
                 </>
@@ -778,9 +837,22 @@ export const App: React.FC = () => {
         {tab === "history" && (
           <>
             <section className="card col">
-              <b style={{ fontSize: 15.5 }}>自定义保护目录白名单（组件级严格边界匹配）</b>
+              <div>
+                <b style={{ fontSize: 15.5 }}>自定义保护目录白名单（垃圾清理与闲时查重双重豁免）</b>
+                <div className="sub">加入白名单的目录及其子文件，在一键清理、定期清理与闲时重复文件查重中均会被底层自动跳过。</div>
+              </div>
               <div className="row">
-                <input className="inp" style={{ flex: 1 }} placeholder="例如 C:\Users\Admin\AppData\Local\Temp\CAD_Work" value={exInput} onChange={(e) => setExInput(e.target.value)} />
+                <button className="btn btn-o" onClick={async () => {
+                  try {
+                    const dirs = await api.pickFoldersDialog();
+                    if (cfg && dirs.length) {
+                      const next = [...cfg.excludedPaths];
+                      for (const d of dirs) if (!next.some((x) => x.toLowerCase() === d.toLowerCase())) next.push(d);
+                      await updateExclusions(next);
+                    }
+                  } catch (e) { setErr(String(e)); }
+                }}><FolderOpen size={14} /><span>浏览选择保护目录…</span></button>
+                <input className="inp" style={{ flex: 1 }} placeholder="或输入路径，例如 D:\涉密归档项目" value={exInput} onChange={(e) => setExInput(e.target.value)} />
                 <button className="btn btn-p" onClick={() => { const v = exInput.trim(); if (v && cfg && !cfg.excludedPaths.includes(v)) void updateExclusions([...cfg.excludedPaths, v]); setExInput(""); }}>添加保护</button>
               </div>
               {cfg?.excludedPaths.map((p) => (
