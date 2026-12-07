@@ -32,6 +32,9 @@ jobs:
       - name: Install frontend dependencies
         run: npm install
 
+      - name: Run Rust unit & NTFS safety tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
       - name: Build Tauri Windows Release (Single EXE + NSIS Setup)
         run: powershell -ExecutionPolicy Bypass -File .\scripts\build-windows-release.ps1
 

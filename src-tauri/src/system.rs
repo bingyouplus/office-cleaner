@@ -1,4 +1,4 @@
-use crate::models::{resolve_data_dir, DiskSpaceInfo, OfficeStorageAdvisorItem, RunningAppAlert};
+use crate::models::{resolve_data_dir, DiskSpaceInfo, OfficeStorageAdvisorItem, RunningAppAlert, TargetDriveOption};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -82,6 +82,97 @@ pub fn remove_dir_fast(dir: &Path) -> Result<(), String> {
         fs::remove_dir_all(dir).map_err(|e| format!("清理目录失败 {}: {e}", dir.display()))?;
     }
     Ok(())
+}
+
+/// 统一 8 核无锁并行目录树拷贝与 100% 数量+字节级校验内核（供 WPS 搬家与五大系统资料夹迁移共用）
+pub fn copy_dir_parallel_verified(
+    src: &Path,
+    dst: &Path,
+    allow_merge_rename: bool,
+    skip_filter: impl Fn(&walkdir::DirEntry) -> bool,
+) -> Result<(usize, u64), String> {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Mutex;
+
+    let (mut rel_dirs, mut files, mut total_bytes) = (Vec::new(), Vec::new(), 0u64);
+    for res in WalkDir::new(src).follow_links(false).into_iter().filter_entry(|e| !skip_filter(e)) {
+        let e = res.map_err(|err| format!("扫描源目录失败（可能有文件被占用）: {err}"))?;
+        let rel = e.path().strip_prefix(src).map_err(|err| err.to_string())?;
+        if rel.as_os_str().is_empty() { continue; }
+        let meta = e.metadata().map_err(|err| format!("读取属性失败 {}: {err}", e.path().display()))?;
+        if e.file_type().is_symlink() || is_reparse_or_dehydrated(&meta) {
+            return Err("目录内含云盘按需脱机虚拟占位文件或嵌套软链接，已安全中止以防数据丢失。".into());
+        }
+        if meta.is_dir() {
+            rel_dirs.push(rel.to_path_buf());
+        } else if meta.is_file() {
+            total_bytes = total_bytes.saturating_add(meta.len());
+            files.push((e.path().to_path_buf(), rel.to_path_buf(), meta.len()));
+        }
+    }
+
+    fs::create_dir_all(dst).map_err(|e| format!("创建目标目录失败 {}: {e}", dst.display()))?;
+    for d in &rel_dirs {
+        fs::create_dir_all(dst.join(d)).map_err(|e| format!("创建目标子目录失败: {e}"))?;
+    }
+
+    let failed = AtomicBool::new(false);
+    let first_err: Mutex<Option<String>> = Mutex::new(None);
+    let (copied_cnt, copied_bytes) = par_fold(&files, || (0usize, 0u64), |acc, (src_f, rel_f, expected)| {
+        if failed.load(Ordering::Relaxed) { return; }
+        let mut target = dst.join(rel_f);
+        if allow_merge_rename {
+            if let Ok(ex) = fs::metadata(&target) {
+                if ex.len() == *expected {
+                    acc.0 += 1; acc.1 = acc.1.saturating_add(*expected); return;
+                }
+                let stem = target.file_stem().map_or_else(|| "file".into(), |s| s.to_string_lossy().into_owned());
+                let ext = target.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+                target = target.with_file_name(format!("{stem}_原C盘迁入{ext}"));
+            }
+        }
+        match fs::copy(src_f, &target) {
+            Ok(n) if n == *expected => { acc.0 += 1; acc.1 = acc.1.saturating_add(n); }
+            res => {
+                failed.store(true, Ordering::Relaxed);
+                if let Ok(mut g) = first_err.lock() {
+                    g.get_or_insert_with(|| format!("文件被占用或复制校验异常 {}: {:?}", src_f.display(), res.err()));
+                }
+            }
+        }
+    }, |a, b| (a.0 + b.0, a.1.saturating_add(b.1)));
+
+    if failed.load(Ordering::Relaxed) || copied_cnt != files.len() || copied_bytes != total_bytes {
+        return Err(first_err.into_inner().ok().flatten().unwrap_or_else(|| "拷贝完整性校验未通过".into()));
+    }
+    Ok((copied_cnt, copied_bytes))
+}
+
+pub fn read_junction_target(path: &Path) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    if junction::exists(path).unwrap_or(false) {
+        if let Ok(t) = junction::get_target(path) {
+            return Some(t.to_string_lossy().trim_start_matches(r"\??\").trim_start_matches(r"\\?\").to_string());
+        }
+    }
+    fs::symlink_metadata(path).ok().filter(|m| m.file_type().is_symlink())
+        .and_then(|_| fs::read_link(path).ok()).map(|t| t.to_string_lossy().into_owned())
+}
+
+pub fn list_non_c_ntfs_drives(min_avail_bytes: u64) -> Vec<TargetDriveOption> {
+    let mut out: Vec<TargetDriveOption> = Disks::new_with_refreshed_list().iter()
+        .filter(|d| !d.mount_point().to_string_lossy().to_ascii_uppercase().starts_with("C:")
+            && !d.is_removable() && d.available_space() >= min_avail_bytes
+            && d.file_system().to_string_lossy().eq_ignore_ascii_case("NTFS"))
+        .map(|d| TargetDriveOption {
+            mount_point: d.mount_point().to_string_lossy().into_owned(),
+            available_bytes: d.available_space(),
+            total_bytes: d.total_space(),
+        })
+        .collect();
+    out.sort_by(|a, b| b.available_bytes.cmp(&a.available_bytes));
+    out.dedup_by(|a, b| a.mount_point.eq_ignore_ascii_case(&b.mount_point));
+    out
 }
 
 pub fn clean_exe_path() -> String {

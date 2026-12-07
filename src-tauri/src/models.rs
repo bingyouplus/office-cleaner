@@ -26,7 +26,6 @@ pub struct CleanRule {
     pub filename_prefixes: Vec<String>, pub min_age_days: u32, pub protect_processes: Vec<String>,
     pub safety_note: String,
 }
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScannedFileItem { pub path: String, pub size_bytes: u64, pub modified_ts: i64 }
@@ -60,7 +59,6 @@ pub struct DiskSpaceInfo {
     pub drive: String, pub total_bytes: u64, pub available_bytes: u64, pub used_bytes: u64,
     pub used_percent: f64, pub is_portable_mode: bool, pub current_exe_path: String, pub data_dir_path: String,
 }
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CleanReport {
@@ -68,7 +66,6 @@ pub struct CleanReport {
     pub deleted_count: usize, pub skipped_count: usize, pub skipped_running_rules: Vec<String>,
     pub use_recycle_bin: bool, pub details: Vec<RuleCleanDetail>,
 }
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleConfig {
@@ -76,7 +73,6 @@ pub struct ScheduleConfig {
     pub run_only_when_idle: bool, pub use_recycle_bin: bool, pub selected_rule_ids: Vec<String>,
     pub registered_exe_path: Option<String>,
 }
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleStatus {
@@ -86,23 +82,78 @@ pub struct ScheduleStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AppConfig {
-    pub use_recycle_bin: bool, pub global_recent_guard_hours: u32, pub excluded_paths: Vec<String>,
-    #[serde(default)] pub custom_rule_age_days: HashMap<String, u32>, pub schedule: ScheduleConfig,
+pub struct DedupConfig {
+    pub enabled: bool,
+    pub scan_dirs: Vec<String>,
+    pub min_size_kb: u64,
+    pub idle_minutes: u32,
+    pub window_all_day: bool,
+    pub window_start: String,
+    pub window_end: String,
+    pub registered_exe_path: Option<String>,
 }
 
+impl Default for DedupConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false, scan_dirs: vec![], min_size_kb: 1024, idle_minutes: 20,
+            window_all_day: false, window_start: "12:00".into(), window_end: "13:30".into(),
+            registered_exe_path: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DupFileItem {
+    pub path: String, pub name: String, pub modified_ts: i64, pub suggested_remove: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DupGroup {
+    pub hash: String, pub size_bytes: u64, pub reclaimable_bytes: u64, pub files: Vec<DupFileItem>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DedupReport {
+    pub scanned_at: String, pub finished_ts: i64, pub duration_ms: u64, pub trigger_mode: String,
+    pub interrupted_by_user: bool, pub scanned_files: usize, pub cache_hits: usize,
+    pub total_wasted_bytes: u64, pub groups: Vec<DupGroup>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DedupPresetDir { pub label: String, pub path: String }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DedupOverview {
+    pub config: DedupConfig, pub task_exists_in_os: bool, pub current_idle_secs: u64,
+    pub presets: Vec<DedupPresetDir>, pub last_report: Option<DedupReport>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DedupDeleteResult {
+    pub freed_bytes: u64, pub deleted_count: usize, pub skipped_modified_or_protected: usize,
+    pub report: DedupReport,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppConfig {
+    pub use_recycle_bin: bool, pub global_recent_guard_hours: u32, pub excluded_paths: Vec<String>,
+    #[serde(default)] pub custom_rule_age_days: HashMap<String, u32>,
+    pub schedule: ScheduleConfig,
+    #[serde(default)] pub dedup: DedupConfig,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LargeFileEntry {
     pub path: String, pub name: String, pub size_bytes: u64, pub modified_ts: i64, pub tag: String, pub advice: String,
 }
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OfficeStorageAdvisorItem {
     pub app_name: String, pub path: String, pub size_bytes: u64, pub advice: String, pub exists: bool,
 }
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetDriveOption { pub mount_point: String, pub available_bytes: u64, pub total_bytes: u64 }
@@ -130,8 +181,7 @@ pub struct WpsRelocateResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DriveFitOption {
-    pub mount_point: String, pub target_root: String,
-    pub available_bytes: u64, pub total_bytes: u64, pub can_fit: bool,
+    pub mount_point: String, pub target_root: String, pub available_bytes: u64, pub total_bytes: u64, pub can_fit: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -150,8 +200,7 @@ pub struct UserFoldersOverview {
 #[serde(rename_all = "camelCase")]
 pub struct UserFoldersRelocateResult {
     pub target_backup_root: String, pub migrated_folders: Vec<String>,
-    pub freed_c_bytes: u64, pub moved_files: usize, pub duration_ms: u64,
-    pub overview: UserFoldersOverview,
+    pub freed_c_bytes: u64, pub moved_files: usize, pub duration_ms: u64, pub overview: UserFoldersOverview,
 }
 
 pub fn resolve_data_dir() -> (PathBuf, bool) {
@@ -167,7 +216,7 @@ pub fn resolve_data_dir() -> (PathBuf, bool) {
     (base, false)
 }
 
-fn atomic_write_json<T: Serialize>(path: &Path, val: &T) -> Result<(), String> {
+pub fn atomic_write_json<T: Serialize>(path: &Path, val: &T) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(val).map_err(|e| format!("序列化失败: {e}"))?;
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, json).and_then(|_| fs::rename(&tmp, path)).map_err(|e| format!("原子写入失败: {e}"))
@@ -183,6 +232,7 @@ pub fn load_config() -> AppConfig {
                 enabled: false, frequency: ScheduleFrequency::Weekly, time_of_day: "12:30".into(),
                 day_of_period: 5, run_only_when_idle: false, use_recycle_bin: true, selected_rule_ids, registered_exe_path: None,
             },
+            dedup: DedupConfig::default(),
         };
         let _ = atomic_write_json(&p, &cfg);
         cfg
@@ -190,11 +240,9 @@ pub fn load_config() -> AppConfig {
 }
 
 pub fn save_config(cfg: &AppConfig) -> Result<(), String> { atomic_write_json(&resolve_data_dir().0.join("config.json"), cfg) }
-
 pub fn load_history() -> Vec<CleanReport> {
     fs::read_to_string(resolve_data_dir().0.join("history.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
-
 pub fn append_history(report: CleanReport) -> Result<(), String> {
     let mut list = load_history();
     list.insert(0, report);

@@ -37,9 +37,28 @@ export interface ScheduleConfig {
 export interface ScheduleStatus {
   config: ScheduleConfig; taskExistsInOs: boolean; pathDrifted: boolean; currentExePath: string; taskName: string;
 }
+export interface DedupConfig {
+  enabled: boolean; scanDirs: string[]; minSizeKb: number; idleMinutes: number;
+  windowAllDay: boolean; windowStart: string; windowEnd: string; registeredExePath: string | null;
+}
+export interface DupFileItem { path: string; name: string; modifiedTs: number; suggestedRemove: boolean; }
+export interface DupGroup { hash: string; sizeBytes: number; reclaimableBytes: number; files: DupFileItem[]; }
+export interface DedupReport {
+  scannedAt: string; finishedTs: number; durationMs: number; triggerMode: string;
+  interruptedByUser: boolean; scannedFiles: number; cacheHits: number;
+  totalWastedBytes: number; groups: DupGroup[];
+}
+export interface DedupPresetDir { label: string; path: string; }
+export interface DedupOverview {
+  config: DedupConfig; taskExistsInOs: boolean; currentIdleSecs: number;
+  presets: DedupPresetDir[]; lastReport: DedupReport | null;
+}
+export interface DedupDeleteResult {
+  freedBytes: number; deletedCount: number; skippedModifiedOrProtected: number; report: DedupReport;
+}
 export interface AppConfig {
   useRecycleBin: boolean; globalRecentGuardHours: number; excludedPaths: string[];
-  customRuleAgeDays: Record<string, number>; schedule: ScheduleConfig;
+  customRuleAgeDays: Record<string, number>; schedule: ScheduleConfig; dedup?: DedupConfig;
 }
 export interface LargeFileEntry {
   path: string; name: string; sizeBytes: number; modifiedTs: number; tag: string; advice: string;
@@ -104,6 +123,10 @@ export const api = {
   repairWpsJunction: (folderId: string) => invoke<WpsRelocationOverview>("repair_wps_junction", { folderId }),
   getUserFoldersStatus: () => (isTauri() ? invoke<UserFoldersOverview>("get_user_folders_status") : Promise.resolve<UserFoldersOverview | null>(null)),
   relocateUserFolders: (targetDrive: string) => invoke<UserFoldersRelocateResult>("relocate_user_folders", { targetDrive }),
+  getDedupState: () => (isTauri() ? invoke<DedupOverview>("get_dedup_state") : Promise.resolve<DedupOverview | null>(null)),
+  saveDedupSettings: (config: DedupConfig) => invoke<DedupOverview>("save_dedup_settings", { config }),
+  runDedupNow: (config: DedupConfig) => invoke<DedupReport>("run_dedup_now", { config }),
+  deleteDedupFiles: (paths: string[]) => invoke<DedupDeleteResult>("delete_dedup_files", { paths }),
   openInExplorer: (path: string) => invoke<void>("open_in_explorer", { path }),
 };
 
@@ -114,7 +137,7 @@ export function fmtBytes(b: number): string {
   const v = b / Math.pow(1024, i);
   return `${v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2)} ${u[i]}`;
 }
-export const fmtDate = (ts: number) => (ts ? new Date(ts * 1000).toISOString().slice(0, 10) : "-");
+export const fmtDate = (ts: number) => (ts ? new Date(ts > 1e11 ? ts : ts * 1000).toISOString().slice(0, 10) : "-");
 
 export const CATEGORIES: Record<RuleCategory, { title: string; sub: string; order: number }> = {
   cad: { title: "CAD 制图软件专项", sub: "AutoCAD / 中望 / 浩辰 临时交换碎片、组件缓存与超期快照", order: 1 },
@@ -131,3 +154,10 @@ export const RISKS: Record<RiskLevel, { label: string; cls: string; hint: string
 };
 
 export const WEEKDAYS = [[1, "每周一"], [2, "每周二"], [3, "每周三"], [4, "每周四"], [5, "每周五（推荐）"], [6, "每周六"], [7, "每周日"]] as const;
+export const TRIGGER_LABELS: Record<string, string> = {
+  scheduled: "定期自动清理",
+  profile_relocate: "个人资料整体迁移",
+  wps_relocate: "WPS无损搬迁",
+  dedup_clean: "重复文件清理",
+  manual: "手动清理",
+};
