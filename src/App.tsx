@@ -4,7 +4,7 @@ import {
   Files, FolderOpen, HardDrive, History, Lock, Plus, RefreshCw, Search, ShieldCheck, Sparkles, Trash2, Wrench,
 } from "lucide-react";
 import {
-  api, CATEGORIES, DEDUP_CATS, fmtBytes, fmtDate, fmtDateTime, RISKS, TRIGGER_LABELS, WEEKDAYS,
+  api, bindAuthGuard, CATEGORIES, DEDUP_CATS, fmtBytes, fmtDate, fmtDateTime, RISKS, TRIGGER_LABELS, WEEKDAYS,
   type AppConfig, type CleanReport, type CleanRule, type DedupCat, type DedupConfig,
   type DedupOverview, type DedupReport, type DiskSpaceInfo, type LargeFileEntry,
   type OfficeStorageAdvisorItem, type RuleCategory, type RuleScanResult, type ScanSummary,
@@ -141,7 +141,20 @@ export const App: React.FC = () => {
     }
   };
 
-  useEffect(() => { void bootApp(); }, []);
+  useEffect(() => {
+    bindAuthGuard(() => setAuth("denied"));
+    void bootApp();
+    const recheckOnWake = () => {
+      if (document.visibilityState === "hidden") return;
+      void api.checkOrgAuth().then((ok) => { if (!ok) setAuth("denied"); });
+    };
+    window.addEventListener("focus", recheckOnWake);
+    document.addEventListener("visibilitychange", recheckOnWake);
+    return () => {
+      window.removeEventListener("focus", recheckOnWake);
+      document.removeEventListener("visibilitychange", recheckOnWake);
+    };
+  }, []);
 
   useEffect(() => {
     if (auth === "ok" && tab === "advisor" && !advisors.length) {

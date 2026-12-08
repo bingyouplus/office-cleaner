@@ -257,14 +257,14 @@ mod e2e_tests {
         assert_eq!((freed2, deleted2), (25_000, 1));
         assert!(dup_a.exists() && !dup_b.exists());
 
-        // 5) 授权令牌边界测试（全混淆常量核验，绝不暴露任何明文规则）
-        let t_base = 0x9F9F_15DFu32 ^ 0x5F37_59DFu32;
+        // 5) 授权令牌边界测试（双轮旋转混淆参数核验，绝不暴露任何明文规则）
+        let (t_base, t_lo, t_hi) = system::org_guard_bounds();
         assert!(!system::verify_org_token(t_base));
-        assert!(!system::verify_org_token(t_base | 1));
-        assert!(system::verify_org_token(t_base | 2));
+        assert!(!system::verify_org_token(t_base | (t_lo - 1)));
+        assert!(system::verify_org_token(t_base | t_lo));
         assert!(system::verify_org_token(t_base | 128));
-        assert!(system::verify_org_token(t_base | 250));
-        assert!(!system::verify_org_token(t_base | 251));
+        assert!(system::verify_org_token(t_base | t_hi));
+        assert!(!system::verify_org_token(t_base | (t_hi + 1)));
         assert!(!system::verify_org_token(t_base | 255));
         assert!(!system::verify_org_token(0x7F00_0001));
         assert_eq!(AUTH_DENIED_MSG, "请向二院申请权限");

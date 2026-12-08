@@ -106,37 +106,48 @@ export interface UserFoldersRelocateResult {
   movedFiles: number; durationMs: number; overview: UserFoldersOverview;
 }
 
+let onAuthDenied: (() => void) | null = null;
+export const bindAuthGuard = (cb: () => void) => { onAuthDenied = cb; };
+
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (!isTauri()) {
+    onAuthDenied?.();
+    throw new Error("请向二院申请权限");
+  }
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (e) {
+    if (String(e).includes("请向二院申请权限")) onAuthDenied?.();
+    throw e;
+  }
+}
+
 export const api = {
-  checkOrgAuth: () => (isTauri() ? invoke<boolean>("check_org_auth") : Promise.resolve(true)),
-  getRulesCatalog: () => (isTauri() ? invoke<CleanRule[]>("get_rules_catalog") : Promise.resolve([])),
-  getDiskOverview: () => isTauri()
-    ? invoke<DiskSpaceInfo>("get_disk_overview")
-    : Promise.resolve<DiskSpaceInfo>({
-        drive: "C:\\", totalBytes: 274877906944, availableBytes: 30064771072, usedBytes: 244813135872,
-        usedPercent: 89.1, isPortableMode: true, currentExePath: "D:\\Tools\\OfficeClean.exe", dataDirPath: "C:\\OfficeClean",
-      }),
-  scanJunk: () => invoke<ScanSummary>("scan_junk"),
+  checkOrgAuth: () => (isTauri() ? invoke<boolean>("check_org_auth").catch(() => false) : Promise.resolve(false)),
+  getRulesCatalog: () => call<CleanRule[]>("get_rules_catalog"),
+  getDiskOverview: () => call<DiskSpaceInfo>("get_disk_overview"),
+  scanJunk: () => call<ScanSummary>("scan_junk"),
   cleanSelected: (request: { ruleIds: string[]; useRecycleBin: boolean; ignoreRunningProcesses: boolean }) =>
-    invoke<CleanActionResult>("clean_selected", { request }),
-  getAppConfig: () => invoke<AppConfig>("get_app_config"),
-  updateAppConfig: (newConfig: AppConfig) => invoke<AppConfig>("update_app_config", { newConfig }),
-  getScheduleInfo: () => invoke<ScheduleStatus>("get_schedule_info"),
-  saveSchedule: (schedule: ScheduleConfig) => invoke<ScheduleStatus>("save_schedule", { schedule }),
-  repairSchedulePath: () => invoke<ScheduleStatus>("repair_schedule_path"),
-  getCleanHistory: () => (isTauri() ? invoke<CleanReport[]>("get_clean_history") : Promise.resolve([])),
-  scanLargeFiles: (minSizeMb: number, limit: number) => invoke<LargeFileEntry[]>("scan_large_files", { minSizeMb, limit }),
-  getStorageAdvisors: () => invoke<OfficeStorageAdvisorItem[]>("get_storage_advisors"),
-  getWpsRelocation: () => (isTauri() ? invoke<WpsRelocationOverview>("get_wps_relocation") : Promise.resolve<WpsRelocationOverview | null>(null)),
-  relocateWpsDir: (folderId: string, targetDrive: string) => invoke<WpsRelocateResult>("relocate_wps_dir", { folderId, targetDrive }),
-  repairWpsJunction: (folderId: string) => invoke<WpsRelocationOverview>("repair_wps_junction", { folderId }),
-  getUserFoldersStatus: () => (isTauri() ? invoke<UserFoldersOverview>("get_user_folders_status") : Promise.resolve<UserFoldersOverview | null>(null)),
-  relocateUserFolders: (targetDrive: string) => invoke<UserFoldersRelocateResult>("relocate_user_folders", { targetDrive }),
-  getDedupState: () => (isTauri() ? invoke<DedupOverview>("get_dedup_state") : Promise.resolve<DedupOverview | null>(null)),
-  saveDedupSettings: (config: DedupConfig) => invoke<DedupOverview>("save_dedup_settings", { config }),
-  runDedupNow: (config: DedupConfig) => invoke<DedupReport>("run_dedup_now", { config }),
-  deleteDedupFiles: (paths: string[]) => invoke<DedupDeleteResult>("delete_dedup_files", { paths }),
-  pickFoldersDialog: () => invoke<string[]>("pick_folders_dialog"),
-  openInExplorer: (path: string) => invoke<void>("open_in_explorer", { path }),
+    call<CleanActionResult>("clean_selected", { request }),
+  getAppConfig: () => call<AppConfig>("get_app_config"),
+  updateAppConfig: (newConfig: AppConfig) => call<AppConfig>("update_app_config", { newConfig }),
+  getScheduleInfo: () => call<ScheduleStatus>("get_schedule_info"),
+  saveSchedule: (schedule: ScheduleConfig) => call<ScheduleStatus>("save_schedule", { schedule }),
+  repairSchedulePath: () => call<ScheduleStatus>("repair_schedule_path"),
+  getCleanHistory: () => call<CleanReport[]>("get_clean_history"),
+  scanLargeFiles: (minSizeMb: number, limit: number) => call<LargeFileEntry[]>("scan_large_files", { minSizeMb, limit }),
+  getStorageAdvisors: () => call<OfficeStorageAdvisorItem[]>("get_storage_advisors"),
+  getWpsRelocation: () => call<WpsRelocationOverview>("get_wps_relocation"),
+  relocateWpsDir: (folderId: string, targetDrive: string) => call<WpsRelocateResult>("relocate_wps_dir", { folderId, targetDrive }),
+  repairWpsJunction: (folderId: string) => call<WpsRelocationOverview>("repair_wps_junction", { folderId }),
+  getUserFoldersStatus: () => call<UserFoldersOverview>("get_user_folders_status"),
+  relocateUserFolders: (targetDrive: string) => call<UserFoldersRelocateResult>("relocate_user_folders", { targetDrive }),
+  getDedupState: () => call<DedupOverview>("get_dedup_state"),
+  saveDedupSettings: (config: DedupConfig) => call<DedupOverview>("save_dedup_settings", { config }),
+  runDedupNow: (config: DedupConfig) => call<DedupReport>("run_dedup_now", { config }),
+  deleteDedupFiles: (paths: string[]) => call<DedupDeleteResult>("delete_dedup_files", { paths }),
+  pickFoldersDialog: () => call<string[]>("pick_folders_dialog"),
+  openInExplorer: (path: string) => call<void>("open_in_explorer", { path }),
 };
 
 export function fmtBytes(b: number): string {

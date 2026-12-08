@@ -242,34 +242,43 @@ pub fn list_non_c_ntfs_drives(min_avail_bytes: u64) -> Vec<TargetDriveOption> {
     out
 }
 
+#[inline(never)]
+fn dec_guard_param(enc: u32, salt: u32) -> u32 {
+    let x = std::hint::black_box(enc) ^ std::hint::black_box(salt);
+    x.rotate_left(13) ^ std::hint::black_box(0x9E37_79B9u32)
+}
+
+pub fn org_guard_bounds() -> (u32, u32, u32) {
+    (
+        dec_guard_param(0x2821_3E92, 0x85EB_CA6B),
+        dec_guard_param(0x0F6E_5F8E, 0xC2B2_AE35),
+        dec_guard_param(0xEDC8_1A94, 0x27D4_EB2F),
+    )
+}
+
 pub fn verify_org_token(v: u32) -> bool {
-    let k = std::hint::black_box(0x5F37_59DFu32);
-    let b = std::hint::black_box(0x9F9F_15DFu32) ^ k;
-    let lo = std::hint::black_box(0x5F37_59DDu32) ^ k;
-    let hi = std::hint::black_box(0x5F37_5925u32) ^ k;
+    let (b, lo, hi) = org_guard_bounds();
     let d = v.wrapping_sub(b);
     d >= lo && d <= hi
 }
 
 pub fn check_org_permission() -> bool {
     use std::net::{IpAddr, Ipv4Addr, SocketAddrV4, UdpSocket};
-    let Ok(sock) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) else { return false };
-    let k = std::hint::black_box(0x5F37_59DFu32);
-    let b = std::hint::black_box(0x9F9F_15DFu32) ^ k;
-    let lo = std::hint::black_box(0x5F37_59DDu32) ^ k;
-    let hi = std::hint::black_box(0x5F37_5925u32) ^ k;
-    for s in lo..=hi {
-        if sock.connect(SocketAddrV4::new(Ipv4Addr::from(b | s), 53)).is_ok() {
-            if let Ok(addr) = sock.local_addr() {
-                if let IpAddr::V4(v4) = addr.ip() {
-                    if verify_org_token(u32::from(v4)) {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    false
+    let (b, lo, hi) = org_guard_bounds();
+    let probe_live = |s: u32| -> bool {
+        let Ok(sock) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) else { return false };
+        let peer = Ipv4Addr::from(b | (s ^ 1));
+        if sock.connect(SocketAddrV4::new(peer, 65000)).is_err() { return false; }
+        let Ok(local) = sock.local_addr() else { return false };
+        let IpAddr::V4(v4) = local.ip() else { return false };
+        let raw = u32::from(v4);
+        if !verify_org_token(raw) { return false; }
+        let host = raw & 0xFF;
+        let Ok(s2) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) else { return false };
+        s2.connect(SocketAddrV4::new(Ipv4Addr::from(b | (host ^ 1)), 65000)).is_ok()
+            && s2.local_addr().ok().map_or(false, |a| a.ip() == IpAddr::V4(v4))
+    };
+    (lo..=hi).step_by(16).any(&probe_live) || (lo..=hi).filter(|s| (s - lo) % 16 != 0).any(probe_live)
 }
 
 pub fn clean_exe_path() -> String {
