@@ -205,7 +205,8 @@ fn dedup_roots(raw_dirs: &[String]) -> Result<Vec<PathBuf>, String> {
     for raw in raw_dirs {
         let trimmed = raw.trim();
         if trimmed.is_empty() { continue; }
-        let norm_in = if cfg!(windows) { PathBuf::from(trimmed.replace('/', "\\")) } else { PathBuf::from(trimmed) };
+        let fixed_drive = if trimmed.len() == 2 && trimmed.as_bytes()[1] == b':' { format!("{trimmed}\\") } else { trimmed.to_string() };
+        let norm_in = if cfg!(windows) { PathBuf::from(fixed_drive.replace('/', "\\")) } else { PathBuf::from(fixed_drive) };
         if norm_in.to_string_lossy().starts_with("\\\\") {
             return Err("网络共享路径不支持移入本地回收站保护，请仅选择本机磁盘文件夹。".into());
         }
@@ -322,7 +323,7 @@ pub fn run_dedup_scan_with_exclusions(
             if is_excluded(e.path(), &excluded) { return false; }
             if !e.file_type().is_dir() || e.depth() == 0 { return true; }
             let n = e.file_name().to_string_lossy();
-            !["$recycle.bin", "system volume information", "windows", "program files", "program files (x86)", "appdata", "node_modules", ".git", "officeclean_data"]
+            !["$recycle.bin", "system volume information", "config.msi", "recovery", "msocache", "$extend", "windows", "program files", "program files (x86)", "appdata", "node_modules", ".git", "officeclean_data"]
                 .iter().any(|sk| n.eq_ignore_ascii_case(sk))
         });
         for entry in walker.flatten() {
@@ -420,27 +421,33 @@ pub fn run_dedup_scan_with_exclusions(
     Ok(report)
 }
 
-fn apply_safe_dedup_delete(
+pub(crate) fn apply_safe_dedup_delete(
     report: &mut DedupReport,
     selected_paths: &[String],
+    excluded_raw: &[String],
     batch_deleter: impl Fn(&[String]) -> HashSet<String>,
 ) -> (u64, usize, usize) {
     let want: HashSet<&str> = selected_paths.iter().map(|s| s.as_str()).collect();
+    let excluded = parse_excluded(excluded_raw);
     let mut skipped_guard = 0usize;
     let unchanged = |p: &str, sz: u64, mt_ms: i64| -> bool {
         fs::metadata(p).ok().map_or(false, |m| m.len() == sz && meta_mtime_ms(&m) == mt_ms)
     };
 
-    // 第 1 步：逐组严守「每组必留 >=1 份未篡改原件」与「毫秒级 TOCTOU 未编辑」双重安全锁，筛选允许进回收站的白名单
+    // 第 1 步：逐组严守「最新白名单保护 + 每组必留 >=1 份未篡改原件 + 毫秒级 TOCTOU 未编辑」三重安全锁
     let mut approved: Vec<(usize, DupFileItem, u64)> = Vec::new();
     for (gi, g) in report.groups.iter_mut().enumerate() {
-        let mut survivors = g.files.iter().filter(|f| !want.contains(f.path.as_str()) && unchanged(&f.path, g.size_bytes, f.modified_ts)).count();
+        let mut survivors = g.files.iter().filter(|f| {
+            (!want.contains(f.path.as_str()) || is_excluded(Path::new(&f.path), &excluded))
+                && unchanged(&f.path, g.size_bytes, f.modified_ts)
+        }).count();
         let mut kept = Vec::with_capacity(g.files.len());
         for f in g.files.drain(..) {
             if !want.contains(f.path.as_str()) {
                 if Path::new(&f.path).exists() { kept.push(f); }
                 continue;
             }
+            if is_excluded(Path::new(&f.path), &excluded) { skipped_guard += 1; kept.push(f); continue; }
             if survivors == 0 { survivors += 1; skipped_guard += 1; kept.push(f); continue; }
             if !unchanged(&f.path, g.size_bytes, f.modified_ts) { skipped_guard += 1; kept.push(f); continue; }
             approved.push((gi, f, g.size_bytes));
@@ -494,7 +501,8 @@ pub fn trash_duplicate_files(selected_paths: &[String]) -> Result<DedupDeleteRes
     if selected_paths.is_empty() {
         return Ok(DedupDeleteResult { freed_bytes: 0, deleted_count: 0, skipped_modified_or_protected: 0, report });
     }
-    let (freed_bytes, deleted_count, skipped_guard) = apply_safe_dedup_delete(&mut report, selected_paths, batch_recycle_paths);
+    let app_cfg = load_config();
+    let (freed_bytes, deleted_count, skipped_guard) = apply_safe_dedup_delete(&mut report, selected_paths, &app_cfg.excluded_paths, batch_recycle_paths);
     let _ = atomic_write_json(&report_path(), &report);
     if deleted_count > 0 {
         let _ = append_history(CleanReport {
@@ -621,7 +629,7 @@ mod tests {
         assert_eq!(rep.groups[0].files.len(), 2); // protected_secret 白名单目录被严格豁免！
 
         let all_paths: Vec<String> = rep.groups[0].files.iter().map(|f| f.path.clone()).collect();
-        let (freed, deleted, skipped) = apply_safe_dedup_delete(&mut rep, &all_paths, |ps| {
+        let (freed, deleted, skipped) = apply_safe_dedup_delete(&mut rep, &all_paths, &exclusions, |ps| {
             ps.iter().filter(|p| fs::remove_file(p).is_ok()).cloned().collect()
         });
         assert_eq!(deleted, 1);

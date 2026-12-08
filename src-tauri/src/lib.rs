@@ -160,3 +160,87 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("启动 OfficeClean 失败");
 }
+
+#[cfg(test)]
+mod e2e_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn test_chaos_legacy_schema_and_long_chinese_path_e2e_lifecycle() {
+        // 视角 A（混沌与旧版升级兼容）：模拟 v0.1.0 老配置缺失 customRuleAgeDays / dedup 字段，或残缺 dedup 对象
+        let legacy_json = r#"{
+            "useRecycleBin": true,
+            "globalRecentGuardHours": 12,
+            "excludedPaths": ["D:\\涉密归档"],
+            "schedule": {
+                "enabled": false, "frequency": "weekly", "timeOfDay": "12:30",
+                "dayOfPeriod": 5, "runOnlyWhenIdle": false, "useRecycleBin": true,
+                "selectedRuleIds": [], "registeredExePath": null
+            },
+            "dedup": { "enabled": true }
+        }"#;
+        let parsed: AppConfig = serde_json::from_str(legacy_json).expect("旧版或局部配置反序列化必须 100% 兼容");
+        assert!(parsed.dedup.enabled);
+        assert_eq!(parsed.dedup.min_size_kb, 1024);
+        assert_eq!(parsed.dedup.idle_minutes, 20);
+
+        // 视角 B（超 280 字符深层中文路径 + 多次迁移三重同名异大小冲突零覆盖 + 扫描后追加白名单拦截）
+        let base = std::env::temp_dir().join(format!("oc_e2e_long_{}", std::process::id()));
+        let _ = system::remove_dir_fast(&base);
+
+        let deep_seg = "2026年度市政道桥设计院二院重大专项工程施工图设计成果归档目录_桥梁与隧道专业第三标段提交审图中心正式版";
+        let mut src_deep = base.join("C_Src");
+        let mut dst_deep = base.join("D_Dst");
+        for _ in 0..5 { src_deep = src_deep.join(deep_seg); dst_deep = dst_deep.join(deep_seg); }
+        // 严格超越 Windows 传统 260 UTF-16 字符 (MAX_PATH) 上限，实测超长中文工程路径读写、拷贝与查重！
+        assert!(src_deep.to_string_lossy().chars().count() > 280);
+        fs::create_dir_all(&src_deep).unwrap();
+        fs::create_dir_all(&dst_deep).unwrap();
+
+        // 1) 三重同名异大小合并拷贝测试（原文件 vs _原C盘迁入 vs _原C盘迁入_2 绝不覆盖）
+        fs::write(dst_deep.join("施组报告.pdf"), vec![0x11u8; 20_000]).unwrap();
+        fs::write(dst_deep.join("施组报告_原C盘迁入.pdf"), vec![0x22u8; 21_000]).unwrap();
+        fs::write(src_deep.join("施组报告.pdf"), vec![0x33u8; 22_000]).unwrap();
+        system::copy_dir_parallel_verified(&base.join("C_Src"), &base.join("D_Dst"), true, |_| false).unwrap();
+        assert_eq!(fs::metadata(dst_deep.join("施组报告.pdf")).unwrap().len(), 20_000);
+        assert_eq!(fs::metadata(dst_deep.join("施组报告_原C盘迁入.pdf")).unwrap().len(), 21_000);
+        assert_eq!(fs::metadata(dst_deep.join("施组报告_原C盘迁入_2.pdf")).unwrap().len(), 22_000);
+
+        // 2) 在 >285 字节超长中文目录下创建重复文件并执行三级漏斗查重
+        let dup_a = dst_deep.join("桥梁总说明.pdf");
+        let dup_b = base.join("Downloads").join("桥梁总说明(1).pdf");
+        fs::create_dir_all(base.join("Downloads")).unwrap();
+        let dup_body = vec![0x66u8; 25_000];
+        fs::write(&dup_a, &dup_body).unwrap();
+        fs::write(&dup_b, &dup_body).unwrap();
+
+        let d_cfg = DedupConfig {
+            enabled: true,
+            scan_dirs: vec![base.join("D_Dst").to_string_lossy().into_owned(), base.join("Downloads").to_string_lossy().into_owned()],
+            min_size_kb: 16,
+            ..Default::default()
+        };
+        let mut rep = dedup::run_dedup_scan_with_exclusions(&d_cfg, &[], false, "manual").unwrap();
+        assert_eq!(rep.groups.len(), 1);
+        assert_eq!(rep.groups[0].files.len(), 2);
+
+        // 3) 视角 C（先查重、后把 Downloads 加入白名单、未重扫直接点删除）：后端删除层必须即时拦截保护新白名单文件！
+        let late_whitelist = vec![base.join("Downloads").to_string_lossy().into_owned()];
+        let try_del = vec![dup_b.to_string_lossy().into_owned()];
+        let (freed, deleted, skipped) = dedup::apply_safe_dedup_delete(&mut rep, &try_del, &late_whitelist, |ps| {
+            ps.iter().filter(|p| fs::remove_file(p).is_ok()).cloned().collect()
+        });
+        assert_eq!((freed, deleted, skipped), (0, 0, 1));
+        assert!(dup_a.exists() && dup_b.exists(), "扫描后新加入白名单的目录在删除阶段必须被底层即时拦截保护！");
+
+        // 4) 移除白名单后正常清理 Downloads 副本，保留超长中文正式目录原件
+        let (freed2, deleted2, _) = dedup::apply_safe_dedup_delete(&mut rep, &try_del, &[], |ps| {
+            ps.iter().filter(|p| fs::remove_file(p).is_ok()).cloned().collect()
+        });
+        assert_eq!((freed2, deleted2), (25_000, 1));
+        assert!(dup_a.exists() && !dup_b.exists());
+
+        system::remove_dir_fast(&base).unwrap();
+    }
+}

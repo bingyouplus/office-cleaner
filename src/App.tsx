@@ -13,10 +13,19 @@ import {
 
 type Tab = "clean" | "schedule" | "advisor" | "dedup" | "history";
 
-const buildSmartDedupSet = (rep: DedupReport | null): Set<string> => {
+const isUnderExclusions = (path: string, excludedPaths: string[] | undefined): boolean => {
+  if (!excludedPaths?.length) return false;
+  const pl = path.replace(/\//g, "\\").toLowerCase();
+  return excludedPaths.some((raw) => {
+    const ex = raw.trim().replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+    return Boolean(ex) && (pl === ex || pl.startsWith(`${ex}\\`));
+  });
+};
+
+const buildSmartDedupSet = (rep: DedupReport | null, excluded?: string[]): Set<string> => {
   const next = new Set<string>();
   for (const g of rep?.groups ?? []) {
-    const picks = g.files.filter((f) => f.suggestedRemove && !f.isKeeper);
+    const picks = g.files.filter((f) => f.suggestedRemove && !f.isKeeper && !isUnderExclusions(f.path, excluded));
     (picks.length >= g.files.length ? picks.slice(1) : picks).forEach((f) => next.add(f.path));
   }
   return next;
@@ -100,11 +109,11 @@ export const App: React.FC = () => {
     const info = await api.getWpsRelocation();
     if (info) { setWpsInfo(info); setTargetDrive((p) => p || info.targetDrives[0]?.mountPoint || ""); }
   };
-  const refreshDedup = async () => {
+  const refreshDedup = async (exList?: string[]) => {
     const st = await api.getDedupState();
     if (st) {
       setDedupInfo(st); setDraftDedup(st.config); setDedupReport(st.lastReport);
-      setDedupSelected(buildSmartDedupSet(st.lastReport));
+      setDedupSelected(buildSmartDedupSet(st.lastReport, exList ?? cfg?.excludedPaths));
     }
   };
 
@@ -117,7 +126,7 @@ export const App: React.FC = () => {
         try {
           const [c, sc] = await Promise.all([api.getAppConfig(), api.getScheduleInfo()]);
           setCfg(c); setUseTrash(c.useRecycleBin); setSchedStatus(sc); setDraftSched(sc.config);
-          await Promise.all([refreshProfileDirs(), refreshWps(), refreshDedup()]);
+          await Promise.all([refreshProfileDirs(), refreshWps(), refreshDedup(c.excludedPaths)]);
         } catch { /* web preview */ }
       } catch (e) { setErr(String(e)); }
     })();
@@ -170,7 +179,17 @@ export const App: React.FC = () => {
     return Array.from(m.entries()).sort((a, b) => CATEGORIES[a[0]].order - CATEGORIES[b[0]].order);
   }, [summary, catalog]);
 
-  const updateExclusions = async (next: string[]) => { if (cfg) setCfg(await api.updateAppConfig({ ...cfg, excludedPaths: next })); };
+  const updateExclusions = async (next: string[]) => {
+    if (!cfg) return;
+    const saved = await api.updateAppConfig({ ...cfg, excludedPaths: next });
+    setCfg(saved);
+    setSummary(null);
+    setDedupSelected((prev) => {
+      const n = new Set<string>();
+      prev.forEach((p) => { if (!isUnderExclusions(p, saved.excludedPaths)) n.add(p); });
+      return n;
+    });
+  };
   const barCls = !disk ? "f-ok" : disk.usedPercent >= 88 ? "f-err" : disk.usedPercent >= 75 ? "f-warn" : "f-ok";
   const hasFitDriveForProf = Boolean(profInfo?.drives.some((d) => d.canFit));
   const selectedProfDriveObj = profInfo?.drives.find((d) => d.mountPoint === profDrive);
@@ -723,7 +742,7 @@ export const App: React.FC = () => {
                       <button className="btn btn-p" disabled={busy !== "" || !draftDedup.scanDirs.length} onClick={() => void runAct("dedup", "查重扫描中止", async () => {
                         setDedupMsg(null); setDedupCat("all"); setDedupLimit(80);
                         const rep = await api.runDedupNow(draftDedup);
-                        setDedupReport(rep); setDedupSelected(buildSmartDedupSet(rep));
+                        setDedupReport(rep); setDedupSelected(buildSmartDedupSet(rep, cfg?.excludedPaths));
                         const st = await api.getDedupState(); if (st) { setDedupInfo(st); setDraftDedup(st.config); }
                         setDedupMsg(`扫描完成（耗时 ${rep.durationMs} ms，增量缓存命中 ${rep.cacheHits} 项）：共发现 ${rep.groups.length} 组重复文件，可省 ${fmtBytes(rep.totalWastedBytes)}。`);
                       })}><Search size={15} className={busy === "dedup" ? "spin" : ""} /><span>{busy === "dedup" ? "三级漏斗极速查重中..." : "立即扫描查重"}</span></button>
@@ -750,13 +769,14 @@ export const App: React.FC = () => {
                 {dedupReport && dedupReport.groups.length > 0 && (
                   <div className="row">
                     {dedupCat === "all" ? (
-                      <button className="btn btn-o btn-s" onClick={() => setDedupSelected(buildSmartDedupSet(dedupReport))}>智能勾选副本（含微信重复件）</button>
+                      <button className="btn btn-o btn-s" onClick={() => setDedupSelected(buildSmartDedupSet(dedupReport, cfg?.excludedPaths))}>智能勾选副本（含微信重复件）</button>
                     ) : (
                       <>
                         <button className="btn btn-o btn-s" onClick={() => {
                           const n = new Set(dedupSelected);
                           for (const g of filteredDedupGroups) {
-                            const picks = g.files.filter((f) => f.suggestedRemove && !f.isKeeper);
+                            for (const f of g.files) n.delete(f.path);
+                            const picks = g.files.filter((f) => f.suggestedRemove && !f.isKeeper && !isUnderExclusions(f.path, cfg?.excludedPaths));
                             (picks.length >= g.files.length ? picks.slice(1) : picks).forEach((f) => n.add(f.path));
                           }
                           setDedupSelected(n);
@@ -801,17 +821,19 @@ export const App: React.FC = () => {
                           <span className="badge b-warn">本组可省 {fmtBytes(g.reclaimableBytes)}</span>
                         </div>
                         {g.files.map((f) => {
-                          const checked = dedupSelected.has(f.path), lockSurvivor = !checked && uncheckedCnt <= 1;
+                          const checked = dedupSelected.has(f.path);
+                          const whitelisted = isUnderExclusions(f.path, cfg?.excludedPaths);
+                          const lockSurvivor = whitelisted || (!checked && uncheckedCnt <= 1);
                           const isCautionRole = f.roleTag.includes("防参照断链") || f.roleTag.includes("CAD配置");
                           const showCreatedDiff = f.createdTs > 0 && Math.abs(f.createdTs - f.modifiedTs) >= 2000;
                           return (
                             <div className="rule row-sb" style={{ padding: "9px 14px", background: lockSurvivor ? "#f0fdf4" : undefined }} key={f.path}>
-                              <label className="row" style={{ flex: 1, minWidth: 0, cursor: lockSurvivor ? "not-allowed" : "pointer", flexWrap: "nowrap" }} title={lockSurvivor ? "每组强制保留至少 1 份原件；如需改删此文件，请先取消同组其他勾选" : ""}>
+                              <label className="row" style={{ flex: 1, minWidth: 0, cursor: lockSurvivor ? "not-allowed" : "pointer", flexWrap: "nowrap" }} title={whitelisted ? "该文件位于保护目录白名单内，已强制豁免清理" : lockSurvivor ? "每组强制保留至少 1 份原件；如需改删此文件，请先取消同组其他勾选" : ""}>
                                 <input type="checkbox" className="chk" checked={checked} disabled={lockSurvivor} onChange={() => toggleSet(setDedupSelected, f.path)} />
                                 <div style={{ minWidth: 0 }}>
                                   <div className="row">
                                     <b>{f.name}</b>
-                                    <span className={`badge ${checked ? "b-warn" : "b-safe"}`}>{checked ? "待移入回收站" : lockSurvivor ? "保留原件（保底锁）" : "保留"}</span>
+                                    <span className={`badge ${checked ? "b-warn" : "b-safe"}`}>{whitelisted ? "白名单保护中" : checked ? "待移入回收站" : lockSurvivor ? "保留原件（保底锁）" : "保留"}</span>
                                     {f.isEarliest && <span className="badge b-safe">最早时间</span>}
                                     {f.roleTag && <span className={`badge ${isCautionRole ? "b-warn" : "b-gray"}`}>{f.roleTag}</span>}
                                     <span className="xs">修改: {fmtDateTime(f.modifiedTs)}{showCreatedDiff ? ` · 创建: ${fmtDateTime(f.createdTs)}` : ""}</span>
@@ -846,7 +868,7 @@ export const App: React.FC = () => {
                       <button className="btn btn-ok" disabled={!dedupSelStats.count || busy !== ""} onClick={() => void runAct("dedupDel", "清理重复文件出错", async () => {
                         setDedupMsg(null);
                         const res = await api.deleteDedupFiles(Array.from(dedupSelected));
-                        setDedupReport(res.report); setDedupSelected(buildSmartDedupSet(res.report));
+                        setDedupReport(res.report); setDedupSelected(buildSmartDedupSet(res.report, cfg?.excludedPaths));
                         setDedupInfo((p) => (p ? { ...p, lastReport: res.report } : p));
                         setDedupMsg(`已安全移入系统回收站 ${res.deletedCount} 个副本，释放空间 ${fmtBytes(res.freedBytes)}${res.skippedModifiedOrProtected > 0 ? `（自动保护跳过 ${res.skippedModifiedOrProtected} 个近期变动、保底原件或超回收站配额项）` : ""}！`);
                         await syncDiskAndHist();

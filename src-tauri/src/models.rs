@@ -81,7 +81,7 @@ pub struct ScheduleStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct DedupConfig {
     pub enabled: bool,
     pub scan_dirs: Vec<String>,

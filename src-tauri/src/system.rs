@@ -152,7 +152,15 @@ pub fn copy_dir_parallel_verified(
                 }
                 let stem = target.file_stem().map_or_else(|| "file".into(), |s| s.to_string_lossy().into_owned());
                 let ext = target.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-                target = target.with_file_name(format!("{stem}_原C盘迁入{ext}"));
+                for seq in 1..=99 {
+                    let suffix = if seq == 1 { "_原C盘迁入".to_string() } else { format!("_原C盘迁入_{seq}") };
+                    let cand = target.with_file_name(format!("{stem}{suffix}{ext}"));
+                    match fs::metadata(&cand) {
+                        Ok(m) if m.len() == *expected => { acc.0 += 1; acc.1 = acc.1.saturating_add(*expected); return; }
+                        Ok(_) => continue,
+                        Err(_) => { target = cand; break; }
+                    }
+                }
             }
         }
         match fs::copy(src_f, &target) {

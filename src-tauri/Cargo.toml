@@ -1,6 +1,6 @@
 [package]
 name = "office-cleaner"
-version = "0.6.2-beta.1"
+version = "0.6.3-beta.1"
 description = "面向 CAD / WPS / Office 办公人群的高性能 Windows C盘定期清理、资料无损搬家与闲时查重工具"
 authors = ["OfficeClean"]
 edition = "2021"

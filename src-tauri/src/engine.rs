@@ -327,6 +327,7 @@ pub fn execute_clean_fast(
 
     let (mut freed_all, mut del_all, mut skip_all) = (0u64, 0usize, 0usize);
     let (mut skipped_rules, mut details) = (Vec::new(), Vec::new());
+    let excluded = parse_excluded(&cfg.excluded_paths);
 
     for res in &mut cache.summary.results {
         if !selected.contains(res.rule.id.as_str()) || (trigger_mode == "scheduled" && res.rule.risk != RiskLevel::Safe) { continue; }
@@ -342,7 +343,9 @@ pub fn execute_clean_fast(
             }
             continue;
         }
-        let Some(files) = cache.files_by_rule.remove(&res.rule.id).filter(|f| !f.is_empty()) else { continue };
+        let Some(mut files) = cache.files_by_rule.remove(&res.rule.id).filter(|f| !f.is_empty()) else { continue };
+        files.retain(|mf| !is_excluded(&mf.path, &excluded));
+        if files.is_empty() { continue; }
         let (f, d, sk) = if req.use_recycle_bin && !res.rule.volatile_cache { batch_trash(&files) } else { parallel_unlink(&files) };
         freed_all += f; del_all += d; skip_all += sk;
         res.total_bytes = res.total_bytes.saturating_sub(f);
