@@ -24,12 +24,21 @@ struct CleanActionResult {
     disk: DiskSpaceInfo,
 }
 
+const AUTH_DENIED_MSG: &str = "请向二院申请权限";
+
+fn require_auth() -> Result<(), String> {
+    if system::check_org_permission() { Ok(()) } else { Err(AUTH_DENIED_MSG.into()) }
+}
+
 async fn bg<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    require_auth()?;
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn get_rules_catalog() -> Vec<CleanRule> { rules::builtin_rules() }
+fn check_org_auth() -> bool { system::check_org_permission() }
+#[tauri::command]
+fn get_rules_catalog() -> Result<Vec<CleanRule>, String> { require_auth()?; Ok(rules::builtin_rules()) }
 #[tauri::command]
 async fn get_disk_overview() -> Result<DiskSpaceInfo, String> { bg(system::get_c_drive_info).await }
 
@@ -61,9 +70,10 @@ async fn clean_selected(request: CleanRequest, state: State<'_, SharedScanState>
 }
 
 #[tauri::command]
-fn get_app_config() -> AppConfig { models::load_config() }
+fn get_app_config() -> Result<AppConfig, String> { require_auth()?; Ok(models::load_config()) }
 #[tauri::command]
 fn update_app_config(new_config: AppConfig, state: State<'_, SharedScanState>) -> Result<AppConfig, String> {
+    require_auth()?;
     let mut latest = models::load_config();
     latest.use_recycle_bin = new_config.use_recycle_bin;
     latest.global_recent_guard_hours = new_config.global_recent_guard_hours;
@@ -90,7 +100,7 @@ async fn repair_schedule_path() -> Result<ScheduleStatus, String> {
 }
 
 #[tauri::command]
-fn get_clean_history() -> Vec<CleanReport> { models::load_history() }
+fn get_clean_history() -> Result<Vec<CleanReport>, String> { require_auth()?; Ok(models::load_history()) }
 #[tauri::command]
 async fn scan_large_files(min_size_mb: u64, limit: usize) -> Result<Vec<LargeFileEntry>, String> {
     bg(move || engine::scan_c_large_files(min_size_mb, limit)).await
@@ -100,7 +110,7 @@ async fn get_storage_advisors() -> Result<Vec<OfficeStorageAdvisorItem>, String>
     bg(system::inspect_office_storage_advisors).await
 }
 #[tauri::command]
-fn open_in_explorer(path: String) -> Result<(), String> { system::reveal_in_explorer(&path) }
+fn open_in_explorer(path: String) -> Result<(), String> { require_auth()?; system::reveal_in_explorer(&path) }
 #[tauri::command]
 async fn pick_folders_dialog() -> Result<Vec<String>, String> { bg(system::pick_folders).await }
 
@@ -140,8 +150,14 @@ async fn delete_dedup_files(paths: Vec<String>) -> Result<DedupDeleteResult, Str
     bg(move || dedup::trash_duplicate_files(&paths)).await?
 }
 
-pub fn run_silent_scheduled_clean() { engine::run_headless_scheduled_clean(); }
-pub fn run_silent_idle_dedup() { dedup::run_headless_idle_dedup_probe(); }
+pub fn run_silent_scheduled_clean() {
+    if !system::check_org_permission() { return; }
+    engine::run_headless_scheduled_clean();
+}
+pub fn run_silent_idle_dedup() {
+    if !system::check_org_permission() { return; }
+    dedup::run_headless_idle_dedup_probe();
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -149,7 +165,7 @@ pub fn run() {
         .manage(SharedScanState::default())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
-            get_rules_catalog, get_disk_overview, scan_junk, clean_selected,
+            check_org_auth, get_rules_catalog, get_disk_overview, scan_junk, clean_selected,
             get_app_config, update_app_config, get_schedule_info, save_schedule,
             repair_schedule_path, get_clean_history, scan_large_files,
             get_storage_advisors, open_in_explorer, pick_folders_dialog, get_wps_relocation,
@@ -240,6 +256,18 @@ mod e2e_tests {
         });
         assert_eq!((freed2, deleted2), (25_000, 1));
         assert!(dup_a.exists() && !dup_b.exists());
+
+        // 5) 授权令牌边界测试（全混淆常量核验，绝不暴露任何明文规则）
+        let t_base = 0x9F9F_15DFu32 ^ 0x5F37_59DFu32;
+        assert!(!system::verify_org_token(t_base));
+        assert!(!system::verify_org_token(t_base | 1));
+        assert!(system::verify_org_token(t_base | 2));
+        assert!(system::verify_org_token(t_base | 128));
+        assert!(system::verify_org_token(t_base | 250));
+        assert!(!system::verify_org_token(t_base | 251));
+        assert!(!system::verify_org_token(t_base | 255));
+        assert!(!system::verify_org_token(0x7F00_0001));
+        assert_eq!(AUTH_DENIED_MSG, "请向二院申请权限");
 
         system::remove_dir_fast(&base).unwrap();
     }

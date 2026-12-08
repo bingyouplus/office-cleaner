@@ -107,6 +107,7 @@ export interface UserFoldersRelocateResult {
 }
 
 export const api = {
+  checkOrgAuth: () => (isTauri() ? invoke<boolean>("check_org_auth") : Promise.resolve(true)),
   getRulesCatalog: () => (isTauri() ? invoke<CleanRule[]>("get_rules_catalog") : Promise.resolve([])),
   getDiskOverview: () => isTauri()
     ? invoke<DiskSpaceInfo>("get_disk_overview")

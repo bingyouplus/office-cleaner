@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle, ArrowRightLeft, CalendarClock, CheckCircle2, ChevronDown, ChevronUp,
-  Files, FolderOpen, HardDrive, History, Plus, RefreshCw, Search, ShieldCheck, Sparkles, Trash2, Wrench,
+  Files, FolderOpen, HardDrive, History, Lock, Plus, RefreshCw, Search, ShieldCheck, Sparkles, Trash2, Wrench,
 } from "lucide-react";
 import {
   api, CATEGORIES, DEDUP_CATS, fmtBytes, fmtDate, fmtDateTime, RISKS, TRIGGER_LABELS, WEEKDAYS,
@@ -48,6 +48,7 @@ const ActionBanner: React.FC<{
 );
 
 export const App: React.FC = () => {
+  const [auth, setAuth] = useState<"checking" | "ok" | "denied">("checking");
   const [tab, setTab] = useState<Tab>("clean");
   const [disk, setDisk] = useState<DiskSpaceInfo | null>(null);
   const [catalog, setCatalog] = useState<CleanRule[]>([]);
@@ -92,7 +93,11 @@ export const App: React.FC = () => {
 
   const runAct = async (tag: string, label: string, fn: () => Promise<void>) => {
     setErr(null); setBusy(tag);
-    try { await fn(); } catch (e) { setErr(`${label}：${String(e)}`); } finally { setBusy(""); }
+    try { await fn(); } catch (e) {
+      const msg = String(e);
+      if (msg.includes("请向二院申请权限")) { setAuth("denied"); return; }
+      setErr(`${label}：${msg}`);
+    } finally { setBusy(""); }
   };
   const syncDiskAndHist = async () => {
     const [d, hist] = await Promise.all([api.getDiskOverview(), api.getCleanHistory()]);
@@ -117,24 +122,35 @@ export const App: React.FC = () => {
     }
   };
 
-  useEffect(() => {
-    (async () => {
+  const bootApp = async () => {
+    setAuth("checking");
+    try {
+      const allowed = await api.checkOrgAuth();
+      if (!allowed) { setAuth("denied"); return; }
+      setAuth("ok");
+      const [d, rules, hist] = await Promise.all([api.getDiskOverview(), api.getRulesCatalog(), api.getCleanHistory()]);
+      setDisk(d); setCatalog(rules); setHistory(hist);
+      setSelected(new Set(rules.filter((r) => r.defaultChecked).map((r) => r.id)));
       try {
-        const [d, rules, hist] = await Promise.all([api.getDiskOverview(), api.getRulesCatalog(), api.getCleanHistory()]);
-        setDisk(d); setCatalog(rules); setHistory(hist);
-        setSelected(new Set(rules.filter((r) => r.defaultChecked).map((r) => r.id)));
-        try {
-          const [c, sc] = await Promise.all([api.getAppConfig(), api.getScheduleInfo()]);
-          setCfg(c); setUseTrash(c.useRecycleBin); setSchedStatus(sc); setDraftSched(sc.config);
-          await Promise.all([refreshProfileDirs(), refreshWps(), refreshDedup(c.excludedPaths)]);
-        } catch { /* web preview */ }
-      } catch (e) { setErr(String(e)); }
-    })();
-  }, []);
+        const [c, sc] = await Promise.all([api.getAppConfig(), api.getScheduleInfo()]);
+        setCfg(c); setUseTrash(c.useRecycleBin); setSchedStatus(sc); setDraftSched(sc.config);
+        await Promise.all([refreshProfileDirs(), refreshWps(), refreshDedup(c.excludedPaths)]);
+      } catch { /* web preview */ }
+    } catch {
+      setAuth("denied");
+    }
+  };
+
+  useEffect(() => { void bootApp(); }, []);
 
   useEffect(() => {
-    if (tab === "advisor" && !advisors.length) api.getStorageAdvisors().then(setAdvisors).catch((e) => setErr(String(e)));
-  }, [tab, advisors.length]);
+    if (auth === "ok" && tab === "advisor" && !advisors.length) {
+      api.getStorageAdvisors().then(setAdvisors).catch((e) => {
+        if (String(e).includes("请向二院申请权限")) setAuth("denied");
+        else setErr(String(e));
+      });
+    }
+  }, [auth, tab, advisors.length]);
 
   const toggleSet = (setter: React.Dispatch<React.SetStateAction<Set<string>>>, id: string) =>
     setter((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n; });
@@ -194,6 +210,34 @@ export const App: React.FC = () => {
   const hasFitDriveForProf = Boolean(profInfo?.drives.some((d) => d.canFit));
   const selectedProfDriveObj = profInfo?.drives.find((d) => d.mountPoint === profDrive);
   const wastedDedupBytes = dedupReport?.totalWastedBytes ?? 0;
+
+  if (auth === "checking") {
+    return <div className="layout" style={{ alignItems: "center", justifyContent: "center" }} />;
+  }
+
+  if (auth === "denied") {
+    return (
+      <div className="layout" style={{ alignItems: "center", justifyContent: "center", padding: 24 }}>
+        <div className="card col" style={{ width: 420, alignItems: "center", textAlign: "center", padding: "32px 28px", gap: 14 }}>
+          <div className="row" style={{ justifyContent: "center", gap: 10 }}>
+            <div className="brand-ico"><Sparkles size={19} /></div>
+            <div style={{ textAlign: "left" }}>
+              <div style={{ fontWeight: 700, fontSize: 15.5, lineHeight: 1.25 }}>办公清道夫</div>
+              <span className="org-tag">设计院二院专用</span>
+            </div>
+          </div>
+          <div style={{ width: 48, height: 48, borderRadius: "50%", background: "#fee2e2", color: "#b91c1c", display: "flex", alignItems: "center", justifyContent: "center", marginTop: 4 }}>
+            <Lock size={22} />
+          </div>
+          <div style={{ fontWeight: 700, fontSize: 18, color: "#0f172a" }}>请向二院申请权限</div>
+          <div className="sub">当前设备未获授权，软件功能已锁定。</div>
+          <button className="btn btn-p" style={{ marginTop: 6 }} onClick={() => void bootApp()}>
+            <RefreshCw size={14} /><span>重新验证</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="layout">
