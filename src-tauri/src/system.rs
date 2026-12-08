@@ -1,7 +1,7 @@
 use crate::models::{resolve_data_dir, DiskSpaceInfo, OfficeStorageAdvisorItem, RunningAppAlert, TargetDriveOption};
 use std::collections::HashSet;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use sysinfo::{Disks, ProcessesToUpdate, System};
 use walkdir::WalkDir;
@@ -172,18 +172,29 @@ pub fn copy_dir_parallel_verified(
     Ok((copied_cnt, copied_bytes))
 }
 
+fn norm_path_segments(s: &str) -> Vec<String> {
+    s.trim().trim_start_matches(r"\\?\").replace('/', "\\")
+        .split('\\').filter(|seg| !seg.is_empty()).map(|seg| seg.to_ascii_lowercase()).collect()
+}
+
 pub fn parse_excluded(raw: &[String]) -> Vec<Vec<String>> {
-    raw.iter()
-        .map(|s| Path::new(s.trim()).components().filter_map(|c| (!matches!(c, Component::RootDir)).then(|| c.as_os_str().to_string_lossy().into_owned())).collect::<Vec<_>>())
-        .filter(|v| !v.is_empty())
-        .collect()
+    let mut out = Vec::new();
+    for s in raw {
+        let segs = norm_path_segments(s);
+        if !segs.is_empty() && !out.contains(&segs) { out.push(segs); }
+        // 同时收录 canonicalize 后的长路径与软链接真实物理目标（彻底解决 Windows 8.3 短路径 ADMINI~1 与资料夹软链接白名单失配漏洞！）
+        if let Ok(canon) = fs::canonicalize(s.trim()) {
+            let c_segs = norm_path_segments(&canon.to_string_lossy());
+            if !c_segs.is_empty() && !out.contains(&c_segs) { out.push(c_segs); }
+        }
+    }
+    out
 }
 
 pub fn is_excluded(path: &Path, excluded: &[Vec<String>]) -> bool {
-    excluded.iter().any(|ex| {
-        let mut it = path.components().filter(|c| !matches!(c, Component::RootDir));
-        ex.iter().all(|seg| it.next().map_or(false, |c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(seg)))
-    })
+    if excluded.is_empty() { return false; }
+    let segs = norm_path_segments(&path.to_string_lossy());
+    excluded.iter().any(|ex| segs.len() >= ex.len() && segs[..ex.len()] == ex[..])
 }
 
 pub fn pick_folders() -> Vec<String> {

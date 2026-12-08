@@ -86,7 +86,14 @@ fn expand_safe_c_roots(pattern: &str) -> Vec<PathBuf> {
         cur = next;
         if cur.is_empty() { break; }
     }
-    cur
+    // 将 Windows %TEMP% 等可能含 8.3 短文件名（如 ADMINI~1）的扫描根目录统一展开为标准长路径，确保与用户浏览添加的长路径白名单 100% 匹配
+    cur.into_iter().map(|p| {
+        fs::canonicalize(&p)
+            .map(|c| PathBuf::from(c.to_string_lossy().trim_start_matches(r"\\?\")))
+            .ok()
+            .filter(|c| c.to_string_lossy().to_ascii_uppercase().starts_with("C:"))
+            .unwrap_or(p)
+    }).collect()
 }
 
 #[inline]
