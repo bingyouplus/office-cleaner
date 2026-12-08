@@ -173,6 +173,21 @@ pub fn relocate_all_user_folders(target_drive: &str) -> Result<UserFoldersReloca
     fs::create_dir_all(&backup_root).map_err(|e| format!("创建资料备份目录失败: {e}"))?;
     let (mut total_freed, mut total_files, mut migrated_names, mut details) = (0u64, 0usize, Vec::new(), Vec::new());
 
+    let flush_done = |details: &[RuleCleanDetail], migrated: &[String], freed: u64, files: usize, err_msg: String| -> String {
+        if !details.is_empty() {
+            notify_shell_refresh();
+            let _ = append_history(CleanReport {
+                finished_at: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                duration_ms: start.elapsed().as_millis() as u64, trigger_mode: "profile_relocate".into(),
+                freed_bytes: freed, deleted_count: files, skipped_count: 0,
+                skipped_running_rules: vec![], use_recycle_bin: false, details: details.to_vec(),
+            });
+            format!("已完成「{}」迁移，但在下一步暂停：{err_msg}", migrated.join("、"))
+        } else {
+            err_msg
+        }
+    };
+
     for kind in KnownKind::ALL {
         let (key, cn, _) = kind.info();
         let src = resolve_folder_path(kind);
@@ -182,23 +197,30 @@ pub fn relocate_all_user_folders(target_drive: &str) -> Result<UserFoldersReloca
 
         let dst = backup_root.join(cn);
         let existed = dst.exists();
-        fs::create_dir_all(&dst).map_err(|e| format!("创建 {} 失败: {e}", dst.display()))?;
+        if let Err(e) = fs::create_dir_all(&dst) {
+            return Err(flush_done(&details, &migrated_names, total_freed, total_files, format!("创建 {} 失败: {e}", dst.display())));
+        }
         if !src.exists() {
-            set_known_folder(kind, &dst)?;
+            if let Err(e) = set_known_folder(kind, &dst) {
+                return Err(flush_done(&details, &migrated_names, total_freed, total_files, e));
+            }
             migrated_names.push(cn.to_string());
             continue;
         }
 
         let (cnt, bytes) = match copy_dir_parallel_verified(&src, &dst, true, is_win_legacy_junction) {
             Ok(ok) => ok,
-            Err(e) => { if !existed { let _ = remove_dir_fast(&dst); } return Err(format!("「{cn}」{e}（原C盘目录完好无损）")); }
+            Err(e) => {
+                if !existed { let _ = remove_dir_fast(&dst); }
+                return Err(flush_done(&details, &migrated_names, total_freed, total_files, format!("「{cn}」{e}（该目录原C盘文件完好无损）")));
+            }
         };
 
         let bak = bak_of(&src);
         if bak.exists() { let _ = remove_dir_fast(&bak); }
         if let Err(e) = fs::rename(&src, &bak) {
             if !existed { let _ = remove_dir_fast(&dst); }
-            return Err(format!("「{cn}」仍有文件被占用无法切换（{e}），请关闭打开的文件夹窗口后重试；原数据完好。"));
+            return Err(flush_done(&details, &migrated_names, total_freed, total_files, format!("「{cn}」仍有文件被占用无法切换（{e}），请关闭打开的文件夹窗口后重试；原数据完好。")));
         }
 
         #[cfg(target_os = "windows")]
@@ -208,14 +230,15 @@ pub fn relocate_all_user_folders(target_drive: &str) -> Result<UserFoldersReloca
         if let Err(e) = j_res {
             let _ = fs::remove_dir(&src); let _ = fs::rename(&bak, &src);
             if !existed { let _ = remove_dir_fast(&dst); }
-            return Err(format!("建立「{cn}」目录联接失败，已无损回滚: {e}"));
+            return Err(flush_done(&details, &migrated_names, total_freed, total_files, format!("建立「{cn}」目录联接失败，已无损回滚: {e}")));
         }
 
         if let Err(e) = set_known_folder(kind, &dst) {
             #[cfg(target_os = "windows")]
             let _ = junction::delete(&src);
             let _ = fs::remove_dir(&src); let _ = fs::rename(&bak, &src);
-            return Err(format!("更新「{cn}」系统位置失败，已自动回滚: {e}"));
+            if !existed { let _ = remove_dir_fast(&dst); }
+            return Err(flush_done(&details, &migrated_names, total_freed, total_files, format!("更新「{cn}」系统位置失败，已自动回滚: {e}")));
         }
 
         let _ = remove_dir_fast(&bak);
@@ -237,4 +260,18 @@ pub fn relocate_all_user_folders(target_drive: &str) -> Result<UserFoldersReloca
         target_backup_root: backup_root.to_string_lossy().into_owned(), migrated_folders: migrated_names,
         freed_c_bytes: total_freed, moved_files: total_files, duration_ms, overview: inspect_user_folders(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_inspect_user_folders_and_wps_inspection_no_panic() {
+        let ov = inspect_user_folders();
+        assert_eq!(ov.folders.len(), 5);
+        assert!(ov.folders.iter().all(|f| !f.current_path.is_empty()));
+        let wps_ov = crate::wps::inspect_wps_relocation();
+        assert!(wps_ov.total_c_bytes == wps_ov.folders.iter().filter(|f| !f.already_migrated).map(|f| f.c_drive_bytes).sum::<u64>());
+    }
 }

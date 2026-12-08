@@ -211,11 +211,14 @@ fn dedup_roots(raw_dirs: &[String]) -> Result<Vec<PathBuf>, String> {
         }
         if !norm_in.exists() { continue; }
         let canon = fs::canonicalize(&norm_in).unwrap_or_else(|_| norm_in.clone());
-        let clean = canon.to_string_lossy().trim_start_matches(r"\\?\").trim_end_matches(['\\', '/']).to_ascii_lowercase();
+        let resolved_str = canon.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+        let clean = resolved_str.trim_end_matches(['\\', '/']).to_ascii_lowercase();
         if is_forbidden_system_root(&clean) {
             return Err("为保护系统与软件正常运行，禁止对 C 盘根目录、Windows 或 Program Files 系统目录查重；请选择下载、桌面、微信接收目录或资料备份文件夹。".into());
         }
-        roots.push((format!("{clean}{}", std::path::MAIN_SEPARATOR), norm_in));
+        // 返回解析后的真实物理目录（确保用户传入迁移后的 C:\Users\...\Downloads 目录软链接/Junction 时能正常穿透展开查重！）
+        let real_path = if resolved_str.ends_with(':') { PathBuf::from(format!("{resolved_str}\\")) } else { PathBuf::from(&resolved_str) };
+        roots.push((format!("{clean}{}", std::path::MAIN_SEPARATOR), real_path));
     }
     roots.sort_by(|a, b| a.0.len().cmp(&b.0.len()));
     let mut pruned: Vec<(String, PathBuf)> = Vec::new();
@@ -461,6 +464,10 @@ fn apply_safe_dedup_delete(
     }
 
     for g in &mut report.groups {
+        g.files.sort_by_key(|f| (f.modified_ts, f.created_ts));
+        if !g.files.iter().any(|f| f.is_keeper) {
+            if let Some(first) = g.files.first_mut() { first.is_keeper = true; first.suggested_remove = false; }
+        }
         g.reclaimable_bytes = g.size_bytes.saturating_mul(g.files.len().saturating_sub(1) as u64);
     }
     report.groups.retain(|g| g.files.len() >= 2);
@@ -522,7 +529,15 @@ pub fn get_dedup_overview() -> DedupOverview {
             }
         }
     }
-    DedupOverview { config: cfg.dedup, task_exists_in_os: query_dedup_task_exists(), current_idle_secs: get_user_idle_secs(), presets, last_report: load_dedup_report() }
+    let mut seen_canon = HashSet::new();
+    let mut unique_presets = Vec::new();
+    for p in presets {
+        let canon = fs::canonicalize(&p.path).map(|c| c.to_string_lossy().trim_start_matches(r"\\?\").to_string()).unwrap_or_else(|_| p.path.clone());
+        if seen_canon.insert(canon.trim_end_matches(['\\', '/']).to_ascii_lowercase()) {
+            unique_presets.push(DedupPresetDir { label: p.label, path: canon });
+        }
+    }
+    DedupOverview { config: cfg.dedup, task_exists_in_os: query_dedup_task_exists(), current_idle_secs: get_user_idle_secs(), presets: unique_presets, last_report: load_dedup_report() }
 }
 
 pub fn run_headless_idle_dedup_probe() {
@@ -582,6 +597,26 @@ mod tests {
 
         // 4) 真实文件系统测试：三级漏斗 + 全局白名单排除 + 批量安全删除保底锁
         let tmp = std::env::temp_dir().join(format!("oc_dedup_v061_{}", std::process::id()));
+        // 5) 验证 BUG #6 修复：当传入迁移后的 NTFS Junction / 软链接作为查重根目录时，必须能正常穿透扫出内部重复文件（绝不能扫出 0 文件）！
+        #[cfg(target_os = "windows")]
+        {
+            let junc_root = tmp.join("migrated_downloads_junction");
+            junction::create(&tmp.join("proj"), &junc_root).unwrap();
+            let j_cfg = DedupConfig {
+                enabled: true,
+                scan_dirs: vec![junc_root.to_string_lossy().into_owned()],
+                min_size_kb: 16,
+                ..Default::default()
+            };
+            // 补回刚才删掉的副本供 Junction 根目录扫描验证
+            fs::write(&f1, &payload).unwrap();
+            fs::write(&f2, &payload).unwrap();
+            let rep_j = run_dedup_scan_with_exclusions(&j_cfg, &[], false, "manual").unwrap();
+            assert_eq!(rep_j.groups.len(), 1, "传入 Junction 根目录查重必须能穿透发现重复文件！");
+            let _ = junction::delete(&junc_root);
+            let _ = fs::remove_dir(&junc_root);
+        }
+
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(tmp.join("proj")).unwrap();
         fs::create_dir_all(tmp.join("protected_secret")).unwrap();
@@ -614,6 +649,26 @@ mod tests {
         assert_eq!(freed, 24 * 1024);
         assert!(f1.exists() ^ f2.exists());
         assert!(f_whitelisted.exists());
+
+        // 5) 验证 BUG #6 修复：当传入迁移后的 NTFS Junction / 软链接作为查重根目录时，必须能正常穿透扫出内部重复文件（绝不能扫出 0 文件）！
+        #[cfg(target_os = "windows")]
+        {
+            let junc_root = tmp.join("migrated_downloads_junction");
+            junction::create(&tmp.join("proj"), &junc_root).unwrap();
+            let j_cfg = DedupConfig {
+                enabled: true,
+                scan_dirs: vec![junc_root.to_string_lossy().into_owned()],
+                min_size_kb: 16,
+                ..Default::default()
+            };
+            // 补回刚才删掉的副本供 Junction 根目录扫描验证
+            fs::write(&f1, &payload).unwrap();
+            fs::write(&f2, &payload).unwrap();
+            let rep_j = run_dedup_scan_with_exclusions(&j_cfg, &[], false, "manual").unwrap();
+            assert_eq!(rep_j.groups.len(), 1, "传入 Junction 根目录查重必须能穿透发现重复文件！");
+            let _ = junction::delete(&junc_root);
+            let _ = fs::remove_dir(&junc_root);
+        }
 
         let _ = fs::remove_dir_all(&tmp);
     }

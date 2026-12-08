@@ -141,12 +141,21 @@ fn rule_depth(r: &CleanRule) -> usize {
     if r.path_patterns.iter().any(|p| p.eq_ignore_ascii_case("%TEMP%")) && !r.extensions.is_empty() { 3 } else { 8 }
 }
 
+const CAUTION_SNAPSHOT_EXTS: &[&str] = &["sv$", "bak", "asd", "wbk", "xar"];
+
 #[inline]
 fn matches_rule(path: &Path, age_secs: u64, r: &CleanRule, min_age_secs: u64) -> bool {
     if min_age_secs > 0 && age_secs < min_age_secs { return false; }
     if r.extensions.is_empty() && r.filename_prefixes.is_empty() { return true; }
-    path.extension().and_then(|e| e.to_str()).map_or(false, |el| r.extensions.iter().any(|re| el.eq_ignore_ascii_case(re)))
-        || path.file_name().and_then(|n| n.to_str()).map_or(false, |nl| r.filename_prefixes.iter().any(|pre| has_prefix_ci(nl, pre)))
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if !ext.is_empty() && r.extensions.iter().any(|re| ext.eq_ignore_ascii_case(re)) {
+        return true;
+    }
+    // 严禁前缀规则（如 %TEMP% 下的 ~ 前缀）越界吞噬受 7~14 天保护期的 CAD .sv$/.bak 或 Word .asd/.wbk 恢复快照！
+    if CAUTION_SNAPSHOT_EXTS.iter().any(|ce| ext.eq_ignore_ascii_case(ce)) {
+        return false;
+    }
+    path.file_name().and_then(|n| n.to_str()).map_or(false, |nl| r.filename_prefixes.iter().any(|pre| has_prefix_ci(nl, pre)))
 }
 
 #[derive(Default)]
@@ -332,6 +341,7 @@ pub fn execute_clean_fast(
         res.total_bytes = res.total_bytes.saturating_sub(f);
         res.file_count = res.file_count.saturating_sub(d);
         if res.file_count == 0 { res.sample_files.clear(); }
+        else { res.sample_files.retain(|sf| Path::new(&sf.path).exists()); }
         if d > 0 || sk > 0 {
             details.push(RuleCleanDetail { rule_id: res.rule.id.clone(), rule_name: res.rule.name.clone(), freed_bytes: f, deleted_count: d, skipped_count: sk });
         }
@@ -416,4 +426,58 @@ fn classify_large(path: &Path) -> (&'static str, &'static str) {
     else if any_ext(&["mp4", "mov", "mkv", "avi"]) { ("大型视频 / 会议录屏", "建议移动至非系统数据盘归档保存") }
     else if any_ext(&["dmp", "hdmp"]) { ("崩溃内存转储文件", "软件闪退产生的调试转储，办公用户可直接删除") }
     else { ("大型数据文件", "点击右侧「定位」在资源管理器核实用途后再迁移或清理") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_safe_candidate_and_sv_snapshot_prefix_isolation() {
+        // 1) 硬白名单必须 100% 拦截图纸、办公文档、压缩包、图片、锁文件与系统根目录
+        for protected in [
+            "C:\\Temp\\总图.dwg", "C:\\Temp\\方案.DOCX", "C:\\Temp\\预算.xlsx",
+            "C:\\Temp\\汇报.pptx", "C:\\Temp\\规范.pdf", "C:\\Temp\\msi_插件包.zip",
+            "C:\\Temp\\现场照片.jpg", "C:\\Temp\\打印样式.ctb", "C:\\Temp\\~$正在编辑.tmp",
+            "C:\\Temp\\总图.dwl", "C:\\Temp\\总图.dwl2", "C:\\Temp\\desktop.ini",
+            "C:\\Windows\\foo.tmp",
+        ] {
+            assert!(!is_safe_candidate(Path::new(protected)), "保护失效: {protected}");
+        }
+        assert!(is_safe_candidate(Path::new("C:\\Users\\A\\AppData\\Local\\Temp\\~DF1234.tmp")));
+
+        // 2) 验证 BUG #2 修复：3 天前的 ~Drawing1.sv$ 绝不能被 win_user_temp 的 ~ 前缀越界匹配！
+        let rules = builtin_rules();
+        let win_temp = rules.iter().find(|r| r.id == "win_user_temp").unwrap();
+        let cad_sv = rules.iter().find(|r| r.id == "cad_expired_autosave").unwrap();
+        let sv_path = Path::new("C:\\Users\\A\\AppData\\Local\\Temp\\~Drawing1.sv$");
+        let age_3_days = 3 * 86_400;
+        let age_8_days = 8 * 86_400;
+        assert!(!matches_rule(sv_path, age_3_days, win_temp, 2 * 86_400));
+        assert!(!matches_rule(sv_path, age_8_days, win_temp, 2 * 86_400));
+        assert!(!matches_rule(sv_path, age_3_days, cad_sv, 7 * 86_400));
+        assert!(matches_rule(sv_path, age_8_days, cad_sv, 7 * 86_400));
+
+        // 3) 验证 Top-K 小顶堆与只读临时文件并行清理
+        let mut heap = BinaryHeap::new();
+        for sz in [10u64, 500, 30, 900, 200, 750] { push_top_k(&mut heap, 3, sz, sz); }
+        let mut top3: Vec<u64> = heap.into_iter().map(|Reverse((s, _))| s).collect();
+        top3.sort();
+        assert_eq!(top3, vec![500, 750, 900]);
+        assert_eq!(classify_large(Path::new("C:\\Users\\A\\test.dwg")).0, "CAD / BIM 正式图纸");
+
+        let tmp = std::env::temp_dir().join(format!("oc_eng_ut_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let ro_file = tmp.join("readonly_cache.tmp");
+        fs::write(&ro_file, b"123456").unwrap();
+        let mut perm = fs::metadata(&ro_file).unwrap().permissions();
+        perm.set_readonly(true);
+        let _ = fs::set_permissions(&ro_file, perm);
+
+        let (freed, del, sk) = parallel_unlink(&[MatchedFile { path: ro_file.clone(), size: 6, modified_ts: 0, readonly: true }]);
+        assert_eq!((freed, del, sk), (6, 1, 0));
+        assert!(!ro_file.exists());
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

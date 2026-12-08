@@ -46,16 +46,27 @@ where
     })
 }
 
-/// 多核极速清空目录（仅在遭遇 PermissionDenied 时按需摘除只读属性重试，零多余 stat 调用）
+fn is_dir_reparse_entry(e: &walkdir::DirEntry) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::MetadataExt;
+        return e.metadata().map_or(false, |m| (m.file_attributes() & 0x0410) == 0x0410);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        e.file_type().is_symlink() && fs::metadata(e.path()).map_or(false, |tm| tm.is_dir())
+    }
+}
+
+/// 多核极速清空目录（安全识别目录软链接/Junction 仅卸载链接点绝不穿透删目标盘，按需摘除只读属性）
 pub fn remove_dir_fast(dir: &Path) -> Result<(), String> {
-    if !dir.exists() {
+    if fs::symlink_metadata(dir).is_err() {
         return Ok(());
     }
     let mut files = Vec::new();
     let mut dirs = Vec::new();
     for e in WalkDir::new(dir).follow_links(false).contents_first(true).into_iter().flatten() {
-        let is_reparse_dir = e.metadata().map_or(false, |m| m.is_dir() && is_reparse_or_dehydrated(&m));
-        if is_reparse_dir {
+        if is_dir_reparse_entry(&e) {
             dirs.push(e.into_path());
         } else if e.file_type().is_file() || e.file_type().is_symlink() {
             files.push(e.into_path());
@@ -76,9 +87,22 @@ pub fn remove_dir_fast(dir: &Path) -> Result<(), String> {
         }
     }, |_, _| ());
     for d in dirs {
-        let _ = fs::remove_dir(&d);
+        if fs::remove_dir(&d).is_err() {
+            if let Ok(m) = fs::symlink_metadata(&d) {
+                let mut perm = m.permissions();
+                if perm.readonly() {
+                    perm.set_readonly(false);
+                    let _ = fs::set_permissions(&d, perm);
+                }
+            }
+            #[cfg(target_os = "windows")]
+            if junction::exists(&d).unwrap_or(false) {
+                let _ = junction::delete(&d);
+            }
+            let _ = fs::remove_dir(&d);
+        }
     }
-    if dir.exists() {
+    if fs::symlink_metadata(dir).is_ok() {
         fs::remove_dir_all(dir).map_err(|e| format!("清理目录失败 {}: {e}", dir.display()))?;
     }
     Ok(())
@@ -332,14 +356,69 @@ pub fn inspect_office_storage_advisors() -> Vec<OfficeStorageAdvisorItem> {
         ("Windows 休眠镜像 (hiberfil.sys)", PathBuf::from("C:\\hiberfil.sys"), "台式机若不用休眠，管理员执行 `powercfg /h /type reduced` 可省数 GB 空间。"),
     ];
     par_fold(&list, Vec::new, |acc, (app, path, advice)| {
-        let (exists, size_bytes) = if path.to_string_lossy().eq_ignore_ascii_case("C:\\hiberfil.sys") {
-            let sz = locked_root_file_size("hiberfil.sys").unwrap_or(0); (sz > 0, sz)
+        let (exists, size_bytes, eff_path, eff_advice) = if path.to_string_lossy().eq_ignore_ascii_case("C:\\hiberfil.sys") {
+            let sz = locked_root_file_size("hiberfil.sys").unwrap_or(0);
+            (sz > 0, sz, path.to_string_lossy().into_owned(), (*advice).to_string())
         } else if path.exists() {
-            let sz = WalkDir::new(path).max_depth(6).follow_links(false).into_iter().flatten().take(20_000)
-                .filter(|e| e.file_type().is_file()).filter_map(|e| e.metadata().ok())
-                .filter(|m| !is_reparse_or_dehydrated(m)).map(|m| m.len()).sum();
-            (true, sz)
-        } else { (false, 0) };
-        acc.push(OfficeStorageAdvisorItem { app_name: (*app).into(), path: path.to_string_lossy().into_owned(), size_bytes, advice: (*advice).into(), exists });
+            let real = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+            let real_s = real.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+            if !real_s.to_ascii_uppercase().starts_with("C:") {
+                (true, 0, real_s.clone(), format!("✓ 已随资料夹无损位于非 C 盘（{real_s}），不再占用系统盘空间。"))
+            } else {
+                let sz = WalkDir::new(path).max_depth(6).follow_links(false).into_iter().flatten().take(20_000)
+                    .filter(|e| e.file_type().is_file()).filter_map(|e| e.metadata().ok())
+                    .filter(|m| !is_reparse_or_dehydrated(m)).map(|m| m.len()).sum();
+                (true, sz, path.to_string_lossy().into_owned(), (*advice).to_string())
+            }
+        } else { (false, 0, path.to_string_lossy().into_owned(), (*advice).to_string()) };
+        acc.push(OfficeStorageAdvisorItem { app_name: (*app).into(), path: eff_path, size_bytes, advice: eff_advice, exists });
     }, |mut a, mut b| { a.append(&mut b); a })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_copy_parallel_merge_conflict_and_junction_remove_safety() {
+        let tmp = std::env::temp_dir().join(format!("oc_sys_ut_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let src = tmp.join("src");
+        let dst = tmp.join("dst");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+
+        fs::write(src.join("same.dwg"), b"SAME_DATA").unwrap();
+        fs::write(dst.join("same.dwg"), b"SAME_DATA").unwrap();
+        fs::write(src.join("conflict.dwg"), b"FROM_C_DRIVE_LONGER").unwrap();
+        fs::write(dst.join("conflict.dwg"), b"ON_D_DRIVE").unwrap();
+        fs::write(src.join("sub").join("tree.pdf"), b"PDF_BODY").unwrap();
+
+        let (cnt, bytes) = copy_dir_parallel_verified(&src, &dst, true, |_| false).unwrap();
+        assert_eq!(cnt, 3);
+        assert_eq!(bytes, 9 + 19 + 8);
+        // 验证目标盘已有同名不同大小文件时绝不覆盖丢失，而是自动重命名为 *_原C盘迁入.dwg！
+        assert_eq!(fs::read(dst.join("conflict.dwg")).unwrap(), b"ON_D_DRIVE");
+        assert_eq!(fs::read(dst.join("conflict_原C盘迁入.dwg")).unwrap(), b"FROM_C_DRIVE_LONGER");
+
+        #[cfg(target_os = "windows")]
+        {
+            // 验证 remove_dir_fast 遇到内含 NTFS Junction 的备份目录时，绝不穿透误删目标盘真实文件！
+            let real_target = tmp.join("real_d_drive_pictures");
+            let bak_dir = tmp.join("doc_bak");
+            fs::create_dir_all(&real_target).unwrap();
+            fs::create_dir_all(&bak_dir).unwrap();
+            let precious = real_target.join("珍贵竣工照片.jpg");
+            fs::write(&precious, b"PRECIOUS_IMAGE").unwrap();
+            let nested_junc = bak_dir.join("My Pictures");
+            junction::create(&real_target, &nested_junc).unwrap();
+            assert_eq!(read_junction_target(&nested_junc).as_deref(), Some(real_target.to_string_lossy().as_ref()));
+
+            remove_dir_fast(&bak_dir).unwrap();
+            assert!(!bak_dir.exists());
+            assert!(precious.exists(), "生死红线：删除含 Junction 的旧备份目录绝不能触碰目标盘里的真实文件！");
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

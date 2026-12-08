@@ -120,6 +120,11 @@ pub fn query_dedup_task_exists() -> bool { query_task(DEDUP_TASK_NAME) }
 pub fn apply_schedule_config(mut sched: ScheduleConfig) -> Result<ScheduleStatus, String> {
     let exe = clean_exe_path();
     if exe.is_empty() { return Err("无法解析当前程序路径".into()); }
+    sched.day_of_period = match sched.frequency {
+        ScheduleFrequency::Daily => 1,
+        ScheduleFrequency::Weekly => if (1..=7).contains(&sched.day_of_period) { sched.day_of_period } else { 5 },
+        ScheduleFrequency::Monthly => sched.day_of_period.clamp(1, 28),
+    };
     upsert_or_remove_task(TASK_NAME, sched.enabled, || build_clean_task_xml(&sched, &exe))?;
     sched.registered_exe_path = sched.enabled.then_some(exe);
     let mut cfg = load_config();
@@ -148,5 +153,32 @@ pub fn get_schedule_status() -> ScheduleStatus {
     ScheduleStatus {
         config: cfg.schedule, task_exists_in_os, path_drifted: clean_drift || dedup_drift,
         current_exe_path: exe, task_name: TASK_NAME.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_task_xml_generation_escaping_and_weekdays() {
+        let mut cfg = ScheduleConfig {
+            enabled: true, frequency: ScheduleFrequency::Weekly, time_of_day: "12:30".into(),
+            day_of_period: 7, run_only_when_idle: true, use_recycle_bin: true,
+            selected_rule_ids: vec!["win_user_temp".into()], registered_exe_path: None,
+        };
+        let xml_sun = build_clean_task_xml(&cfg, r"D:\R&D's Tools\OfficeClean.exe");
+        assert!(xml_sun.contains("<Sunday />"));
+        assert!(xml_sun.contains(r"D:\R&amp;D&apos;s Tools\OfficeClean.exe"));
+        assert!(xml_sun.contains("<RunOnlyIfIdle>true</RunOnlyIfIdle>"));
+
+        cfg.day_of_period = 1;
+        assert!(build_clean_task_xml(&cfg, "C:\\a.exe").contains("<Monday />"));
+
+        cfg.frequency = ScheduleFrequency::Monthly;
+        cfg.day_of_period = 31; // 应自动收敛至 28 号防 2 月越界
+        assert!(build_clean_task_xml(&cfg, "C:\\a.exe").contains("<Day>28</Day>"));
+        assert_eq!(valid_hms("9:05"), "09:05:00");
+        assert_eq!(valid_hms("99:99"), "12:30:00");
     }
 }

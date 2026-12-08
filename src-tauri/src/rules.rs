@@ -1,10 +1,12 @@
 use crate::models::{CleanRule, RiskLevel, RuleCategory, RuleTargetKind};
 
 pub const PROTECTED_EXTS: &[&str] = &[
-    "3dm", "ai", "arx", "cdr", "csv", "ctb", "doc", "docm", "docx", "dot", "dotx", "dps", "dpt",
-    "dwg", "dws", "dwt", "dxf", "et", "ett", "fas", "lsp", "ofd", "one", "onetoc2", "ost", "pc3",
-    "pdf", "pmp", "pot", "potx", "ppt", "pptm", "pptx", "psd", "pst", "rfa", "rvt", "shx", "skp",
-    "stb", "vlx", "wps", "wpt", "xls", "xlsb", "xlsm", "xlsx", "xlt", "xltx",
+    "3dm", "7z", "accdb", "ai", "arx", "bmp", "cdr", "csv", "ctb", "dgn", "doc", "docm", "docx",
+    "dot", "dotx", "dps", "dpt", "dwg", "dws", "dwt", "dxf", "et", "ett", "fas", "gif", "jpeg",
+    "jpg", "lsp", "md", "mdb", "mp4", "ofd", "one", "onetoc2", "ost", "pc3", "pdf", "pmp", "png",
+    "pot", "potx", "ppt", "pptm", "pptx", "psd", "pst", "rar", "rfa", "rtf", "rvt", "shx", "skp",
+    "stb", "tif", "tiff", "txt", "vlx", "wps", "wpt", "xls", "xlsb", "xlsm", "xlsx", "xlt", "xltx",
+    "zip",
 ];
 
 macro_rules! rule {
@@ -127,4 +129,19 @@ pub fn builtin_rules() -> Vec<CleanRule> {
             safety_note: "清空后不可恢复，因此永不纳入后台自动清理，请确认无误删图纸文档后手动勾选。".into(),
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_protected_exts_strictly_sorted_and_rules_valid() {
+        assert!(PROTECTED_EXTS.windows(2).all(|w| w[0] < w[1]), "PROTECTED_EXTS 必须严格按字典序升序排列以保证二分查找正确！");
+        let rules = builtin_rules();
+        assert!(rules.len() >= 14);
+        let recycle = rules.iter().find(|r| r.id == "win_recycle_bin").unwrap();
+        assert_eq!(recycle.risk, RiskLevel::Caution);
+        assert!(!recycle.default_checked);
+    }
 }

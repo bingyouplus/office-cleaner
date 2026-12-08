@@ -379,7 +379,11 @@ export const App: React.FC = () => {
               <div className="grid">
                 <div className="field">
                   <label>执行周期</label>
-                  <select className="inp" value={draftSched.frequency} onChange={(e) => setDraftSched({ ...draftSched, frequency: e.target.value as ScheduleConfig["frequency"] })}>
+                  <select className="inp" value={draftSched.frequency} onChange={(e) => {
+                    const frequency = e.target.value as ScheduleConfig["frequency"];
+                    const dayOfPeriod = frequency === "weekly" && (draftSched.dayOfPeriod < 1 || draftSched.dayOfPeriod > 7) ? 5 : draftSched.dayOfPeriod;
+                    setDraftSched({ ...draftSched, frequency, dayOfPeriod });
+                  }}>
                     <option value="daily">每天自动清理</option><option value="weekly">每周固定一天（推荐）</option><option value="monthly">每月固定日期</option>
                   </select>
                 </div>
@@ -502,10 +506,13 @@ export const App: React.FC = () => {
                       disabled={busy !== "" || !profDrive || !hasFitDriveForProf || !profConfirmedClose || profInfo.activeApps.length > 0 || profInfo.onedriveFolders.length > 0 || profInfo.selfInSource}
                       onClick={() => void runAct("prof", "个人资料夹迁移中止", async () => {
                         setProfMsg(null);
-                        const res = await api.relocateUserFolders(profDrive);
-                        setProfInfo(res.overview); setProfConfirmedClose(false);
-                        setProfMsg(`整体迁移完成（耗时 ${(res.durationMs / 1000).toFixed(1)}s）！已将「${res.migratedFolders.join("、")}」共 ${res.movedFiles} 个文件统一迁入 ${res.targetBackupRoot}，释放 C 盘 ${fmtBytes(res.freedCBytes)}！`);
-                        await syncDiskAndHist();
+                        try {
+                          const res = await api.relocateUserFolders(profDrive);
+                          setProfInfo(res.overview); setProfConfirmedClose(false);
+                          setProfMsg(`整体迁移完成（耗时 ${(res.durationMs / 1000).toFixed(1)}s）！已将「${res.migratedFolders.join("、")}」共 ${res.movedFiles} 个文件统一迁入 ${res.targetBackupRoot}，释放 C 盘 ${fmtBytes(res.freedCBytes)}！`);
+                        } finally {
+                          await Promise.all([refreshProfileDirs(), syncDiskAndHist()]);
+                        }
                       })}
                     >
                       <ArrowRightLeft size={15} className={busy === "prof" ? "spin" : ""} />
@@ -742,7 +749,25 @@ export const App: React.FC = () => {
                 </div>
                 {dedupReport && dedupReport.groups.length > 0 && (
                   <div className="row">
-                    <button className="btn btn-o btn-s" onClick={() => setDedupSelected(buildSmartDedupSet(dedupReport))}>智能勾选副本（含微信重复件）</button>
+                    {dedupCat === "all" ? (
+                      <button className="btn btn-o btn-s" onClick={() => setDedupSelected(buildSmartDedupSet(dedupReport))}>智能勾选副本（含微信重复件）</button>
+                    ) : (
+                      <>
+                        <button className="btn btn-o btn-s" onClick={() => {
+                          const n = new Set(dedupSelected);
+                          for (const g of filteredDedupGroups) {
+                            const picks = g.files.filter((f) => f.suggestedRemove && !f.isKeeper);
+                            (picks.length >= g.files.length ? picks.slice(1) : picks).forEach((f) => n.add(f.path));
+                          }
+                          setDedupSelected(n);
+                        }}>智能勾选本分类副本</button>
+                        <button className="btn btn-o btn-s" onClick={() => {
+                          const n = new Set(dedupSelected);
+                          for (const g of filteredDedupGroups) for (const f of g.files) n.delete(f.path);
+                          setDedupSelected(n);
+                        }}>取消本分类</button>
+                      </>
+                    )}
                     <button className="btn btn-o btn-s" onClick={() => setDedupSelected(new Set())}>全不选</button>
                   </div>
                 )}
@@ -847,13 +872,20 @@ export const App: React.FC = () => {
                     const dirs = await api.pickFoldersDialog();
                     if (cfg && dirs.length) {
                       const next = [...cfg.excludedPaths];
-                      for (const d of dirs) if (!next.some((x) => x.toLowerCase() === d.toLowerCase())) next.push(d);
+                      for (const raw of dirs) {
+                        const d = raw.trim().replace(/[\\/]+$/, "");
+                        if (d && !next.some((x) => x.toLowerCase() === d.toLowerCase())) next.push(d);
+                      }
                       await updateExclusions(next);
                     }
                   } catch (e) { setErr(String(e)); }
                 }}><FolderOpen size={14} /><span>浏览选择保护目录…</span></button>
                 <input className="inp" style={{ flex: 1 }} placeholder="或输入路径，例如 D:\涉密归档项目" value={exInput} onChange={(e) => setExInput(e.target.value)} />
-                <button className="btn btn-p" onClick={() => { const v = exInput.trim(); if (v && cfg && !cfg.excludedPaths.includes(v)) void updateExclusions([...cfg.excludedPaths, v]); setExInput(""); }}>添加保护</button>
+                <button className="btn btn-p" onClick={() => {
+                  const v = exInput.trim().replace(/[\\/]+$/, "");
+                  if (v && cfg && !cfg.excludedPaths.some((x) => x.toLowerCase() === v.toLowerCase())) void updateExclusions([...cfg.excludedPaths, v]);
+                  setExInput("");
+                }}>添加保护</button>
               </div>
               {cfg?.excludedPaths.map((p) => (
                 <div className="item-box row-sb" key={p}><span className="mono">{p}</span><button className="btn btn-o btn-s" onClick={() => void updateExclusions(cfg.excludedPaths.filter((x) => x !== p))}>移除</button></div>

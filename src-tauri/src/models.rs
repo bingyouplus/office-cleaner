@@ -235,9 +235,25 @@ pub fn resolve_data_dir() -> (PathBuf, bool) {
 }
 
 pub fn atomic_write_json<T: Serialize>(path: &Path, val: &T) -> Result<(), String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
     let json = serde_json::to_vec_pretty(val).map_err(|e| format!("序列化失败: {e}"))?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, json).and_then(|_| fs::rename(&tmp, path)).map_err(|e| format!("原子写入失败: {e}"))
+    if let Some(par) = path.parent() { let _ = fs::create_dir_all(par); }
+    let fname = path.file_name().map_or_else(|| "data.json".into(), |n| n.to_string_lossy().into_owned());
+    let tmp = path.with_file_name(format!(".{fname}.{}.{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+    fs::write(&tmp, json).map_err(|e| format!("写入临时文件失败: {e}"))?;
+    let mut last_err = None;
+    for attempt in 0..5 {
+        match fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 4 { std::thread::sleep(std::time::Duration::from_millis(20)); }
+            }
+        }
+    }
+    let _ = fs::remove_file(&tmp);
+    Err(format!("原子写入失败: {}", last_err.map(|e| e.to_string()).unwrap_or_default()))
 }
 
 pub fn load_config() -> AppConfig {
@@ -266,4 +282,28 @@ pub fn append_history(report: CleanReport) -> Result<(), String> {
     list.insert(0, report);
     list.truncate(50);
     atomic_write_json(&resolve_data_dir().0.join("history.json"), &list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_atomic_write_json_concurrent_safety() {
+        let dir = std::env::temp_dir().join(format!("oc_models_ut_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("config.json");
+        std::thread::scope(|s| {
+            for i in 0..8 {
+                let p = &target;
+                s.spawn(move || {
+                    atomic_write_json(p, &serde_json::json!({"worker": i, "ok": true})).unwrap();
+                });
+            }
+        });
+        let loaded: serde_json::Value = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
+        assert_eq!(loaded["ok"], true);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
