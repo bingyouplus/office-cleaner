@@ -421,13 +421,20 @@ pub fn run_dedup_scan_with_exclusions(
     Ok(report)
 }
 
+fn norm_file_key(p: &str) -> String {
+    let resolved = fs::canonicalize(p.trim())
+        .map(|c| c.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| p.trim().to_string());
+    resolved.trim_start_matches(r"\\?\").replace('/', "\\").to_lowercase()
+}
+
 pub(crate) fn apply_safe_dedup_delete(
     report: &mut DedupReport,
     selected_paths: &[String],
     excluded_raw: &[String],
     batch_deleter: impl Fn(&[String]) -> HashSet<String>,
 ) -> (u64, usize, usize) {
-    let want: HashSet<&str> = selected_paths.iter().map(|s| s.as_str()).collect();
+    let want: HashSet<String> = selected_paths.iter().map(|s| norm_file_key(s)).collect();
     let excluded = parse_excluded(excluded_raw);
     let mut skipped_guard = 0usize;
     let unchanged = |p: &str, sz: u64, mt_ms: i64| -> bool {
@@ -438,12 +445,12 @@ pub(crate) fn apply_safe_dedup_delete(
     let mut approved: Vec<(usize, DupFileItem, u64)> = Vec::new();
     for (gi, g) in report.groups.iter_mut().enumerate() {
         let mut survivors = g.files.iter().filter(|f| {
-            (!want.contains(f.path.as_str()) || is_excluded(Path::new(&f.path), &excluded))
+            (!want.contains(&norm_file_key(&f.path)) || is_excluded(Path::new(&f.path), &excluded))
                 && unchanged(&f.path, g.size_bytes, f.modified_ts)
         }).count();
         let mut kept = Vec::with_capacity(g.files.len());
         for f in g.files.drain(..) {
-            if !want.contains(f.path.as_str()) {
+            if !want.contains(&norm_file_key(&f.path)) {
                 if Path::new(&f.path).exists() { kept.push(f); }
                 continue;
             }
