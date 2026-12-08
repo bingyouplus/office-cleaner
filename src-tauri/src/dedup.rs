@@ -331,7 +331,7 @@ pub fn run_dedup_scan_with_exclusions(
             }
             if !entry.file_type().is_file() { continue; }
             if cfg.skip_cad_drawings && entry.path().extension().and_then(|e| e.to_str())
-                .map_or(false, |ext| CAD_DRAWING_EXTS.iter().any(|x| ext.eq_ignore_ascii_case(ext))) { continue; }
+                .map_or(false, |ext| CAD_DRAWING_EXTS.iter().any(|x| ext.eq_ignore_ascii_case(x))) { continue; }
             let Ok(meta) = entry.metadata() else { continue };
             if meta.len() < min_bytes || is_reparse_or_dehydrated(&meta) { continue; }
             scanned_files += 1;
@@ -597,26 +597,6 @@ mod tests {
 
         // 4) 真实文件系统测试：三级漏斗 + 全局白名单排除 + 批量安全删除保底锁
         let tmp = std::env::temp_dir().join(format!("oc_dedup_v061_{}", std::process::id()));
-        // 5) 验证 BUG #6 修复：当传入迁移后的 NTFS Junction / 软链接作为查重根目录时，必须能正常穿透扫出内部重复文件（绝不能扫出 0 文件）！
-        #[cfg(target_os = "windows")]
-        {
-            let junc_root = tmp.join("migrated_downloads_junction");
-            junction::create(&tmp.join("proj"), &junc_root).unwrap();
-            let j_cfg = DedupConfig {
-                enabled: true,
-                scan_dirs: vec![junc_root.to_string_lossy().into_owned()],
-                min_size_kb: 16,
-                ..Default::default()
-            };
-            // 补回刚才删掉的副本供 Junction 根目录扫描验证
-            fs::write(&f1, &payload).unwrap();
-            fs::write(&f2, &payload).unwrap();
-            let rep_j = run_dedup_scan_with_exclusions(&j_cfg, &[], false, "manual").unwrap();
-            assert_eq!(rep_j.groups.len(), 1, "传入 Junction 根目录查重必须能穿透发现重复文件！");
-            let _ = junction::delete(&junc_root);
-            let _ = fs::remove_dir(&junc_root);
-        }
-
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(tmp.join("proj")).unwrap();
         fs::create_dir_all(tmp.join("protected_secret")).unwrap();
@@ -661,11 +641,20 @@ mod tests {
                 min_size_kb: 16,
                 ..Default::default()
             };
-            // 补回刚才删掉的副本供 Junction 根目录扫描验证
             fs::write(&f1, &payload).unwrap();
             fs::write(&f2, &payload).unwrap();
             let rep_j = run_dedup_scan_with_exclusions(&j_cfg, &[], false, "manual").unwrap();
             assert_eq!(rep_j.groups.len(), 1, "传入 Junction 根目录查重必须能穿透发现重复文件！");
+
+            // 6) 验证 skip_cad_drawings = true 时精准只跳过 .dwg 图纸，正常检出 .pdf 重复文件！
+            let pdf_payload = vec![0x77u8; 20 * 1024];
+            fs::write(tmp.join("proj").join("规范.pdf"), &pdf_payload).unwrap();
+            fs::write(tmp.join("proj").join("规范(1).pdf"), &pdf_payload).unwrap();
+            let skip_cad_cfg = DedupConfig { skip_cad_drawings: true, ..j_cfg };
+            let rep_skip = run_dedup_scan_with_exclusions(&skip_cad_cfg, &[], false, "manual").unwrap();
+            assert_eq!(rep_skip.groups.len(), 1);
+            assert_eq!(rep_skip.groups[0].category, "doc");
+
             let _ = junction::delete(&junc_root);
             let _ = fs::remove_dir(&junc_root);
         }
