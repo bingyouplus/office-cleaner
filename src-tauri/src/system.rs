@@ -236,10 +236,10 @@ pub fn copy_dir_parallel_verified(
 
     let (mut rel_dirs, mut files, mut total_bytes) = (Vec::new(), Vec::new(), 0u64);
     for res in WalkDir::new(src).follow_links(false).into_iter().filter_entry(|e| !skip_filter(e)) {
-        let e = res.map_err(|err| format!("扫描源目录失败（可能有文件被占用或无权限）: {err}"))?;
+        let e = res.map_err(|err| format!("扫描源目录失败：{}", err.io_error().map_or_else(|| err.to_string(), humanize_io_err)))?;
         let rel = e.path().strip_prefix(src).map_err(|err| err.to_string())?;
         if rel.as_os_str().is_empty() { continue; }
-        let meta = e.metadata().map_err(|err| format!("读取属性失败 {}: {}", e.path().display(), humanize_io_err(&err)))?;
+        let meta = e.metadata().map_err(|err| format!("读取属性失败 {}: {}", e.path().display(), err.io_error().map_or_else(|| err.to_string(), humanize_io_err)))?;
         if e.file_type().is_symlink() || is_reparse_or_dehydrated(&meta) {
             return Err("目录内含云盘按需脱机虚拟占位文件或嵌套软链接，已安全中止以防数据丢失。".into());
         }
