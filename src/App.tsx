@@ -1,18 +1,18 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle, ArrowRightLeft, CalendarClock, CheckCircle2, ChevronDown, ChevronUp,
-  Files, FolderOpen, HardDrive, History, Lock, Plus, RefreshCw, Search, ShieldCheck, Sparkles, Trash2, Wrench,
+  Files, FolderOpen, HardDrive, History, Lock, Plus, RefreshCw, RotateCcw, Search, ShieldCheck, Sparkles, Trash2, Wrench, Zap,
 } from "lucide-react";
 import {
   api, bindAuthGuard, CATEGORIES, DEDUP_FILE_TYPES, fmtBytes, fmtDate, fmtDateTime,
   resolveDedupGroupType, RISKS, TRIGGER_LABELS, WEEKDAYS,
   type AppConfig, type CleanReport, type CleanRule, type DedupConfig,
   type DedupOverview, type DedupReport, type DedupTypeKey, type DiskSpaceInfo, type LargeFileEntry,
-  type OfficeStorageAdvisorItem, type RuleCategory, type RuleScanResult, type ScanSummary,
-  type ScheduleConfig, type ScheduleStatus, type UserFoldersOverview, type WpsRelocationOverview,
+  type OfficeStorageAdvisorItem, type OptimizerOverview, type RuleCategory, type RuleScanResult, type ScanSummary,
+  type ScheduleConfig, type ScheduleStatus, type StartupAdvice, type UserFoldersOverview, type WpsRelocationOverview,
 } from "./core";
 
-type Tab = "clean" | "schedule" | "advisor" | "dedup" | "history";
+type Tab = "clean" | "schedule" | "advisor" | "dedup" | "boost" | "history";
 
 const isUnderExclusions = (path: string, excludedPaths: string[] | undefined): boolean => {
   if (!excludedPaths?.length) return false;
@@ -83,6 +83,9 @@ export const App: React.FC = () => {
   const [dedupTypes, setDedupTypes] = useState<Set<DedupTypeKey>>(new Set());
   const [dedupLimit, setDedupLimit] = useState(80);
   const [dedupMsg, setDedupMsg] = useState<string | null>(null);
+  const [optInfo, setOptInfo] = useState<OptimizerOverview | null>(null);
+  const [startupFilter, setStartupFilter] = useState<"all" | StartupAdvice>("all");
+  const [optMsg, setOptMsg] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<{ prof?: boolean; wps?: boolean; dedup?: boolean }>({});
 
   const [advisors, setAdvisors] = useState<OfficeStorageAdvisorItem[]>([]);
@@ -122,6 +125,10 @@ export const App: React.FC = () => {
       setDedupSelected(buildSmartDedupSet(st.lastReport, exList ?? cfg?.excludedPaths));
     }
   };
+  const refreshOptimizer = async () => {
+    const st = await api.getOptimizerState();
+    if (st) setOptInfo(st);
+  };
 
   const bootApp = async () => {
     setAuth("checking");
@@ -135,7 +142,7 @@ export const App: React.FC = () => {
       try {
         const [c, sc] = await Promise.all([api.getAppConfig(), api.getScheduleInfo()]);
         setCfg(c); setUseTrash(c.useRecycleBin); setSchedStatus(sc); setDraftSched(sc.config);
-        await Promise.all([refreshProfileDirs(), refreshWps(), refreshDedup(c.excludedPaths)]);
+        await Promise.all([refreshProfileDirs(), refreshWps(), refreshDedup(c.excludedPaths), refreshOptimizer()]);
       } catch { /* web preview */ }
     } catch {
       setAuth("denied");
@@ -286,14 +293,19 @@ export const App: React.FC = () => {
             ["schedule", CalendarClock, "定期自动清理"],
             ["advisor", ArrowRightLeft, "资料与WPS搬家"],
             ["dedup", Files, "闲时文件查重"],
+            ["boost", Zap, "开机与性能优化"],
             ["history", History, "清理日志与白名单"],
-          ] as const).map(([k, Icon, label]) => (
-            <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>
-              <Icon size={17} /><span>{label}</span>
-              {k === "advisor" && (profInfo?.anyOnC || wpsInfo?.shouldAlert) && <span className="badge b-warn" style={{ marginLeft: "auto" }}>待搬迁</span>}
-              {k === "dedup" && wastedDedupBytes > 0 && <span className="badge b-warn" style={{ marginLeft: "auto" }}>{fmtBytes(wastedDedupBytes)}</span>}
-            </button>
-          ))}
+          ] as const).map(([k, Icon, label]) => {
+            const boostCount = (optInfo?.recommendDisableCount ?? 0) + (optInfo?.pendingTweaksCount ?? 0);
+            return (
+              <button key={k} className={tab === k ? "on" : ""} onClick={() => { setTab(k); if (k === "boost") void refreshOptimizer(); }}>
+                <Icon size={17} /><span>{label}</span>
+                {k === "advisor" && (profInfo?.anyOnC || wpsInfo?.shouldAlert) && <span className="badge b-warn" style={{ marginLeft: "auto" }}>待搬迁</span>}
+                {k === "dedup" && wastedDedupBytes > 0 && <span className="badge b-warn" style={{ marginLeft: "auto" }}>{fmtBytes(wastedDedupBytes)}</span>}
+                {k === "boost" && boostCount > 0 && <span className="badge b-warn" style={{ marginLeft: "auto" }}>{boostCount}项可加速</span>}
+              </button>
+            );
+          })}
         </nav>
         <div className="promise">
           <div className="row" style={{ fontWeight: 700, marginBottom: 3 }}><ShieldCheck size={14} />办公原件零误删锁</div>
@@ -1028,6 +1040,187 @@ export const App: React.FC = () => {
           </>
         )}
 
+        {tab === "boost" && (
+          <>
+            <section className="card col">
+              <div className="row-sb">
+                <div style={{ flex: 1, minWidth: 260 }}>
+                  <div className="row">
+                    <Zap size={18} color="#2563eb" />
+                    <b style={{ fontSize: 15.5 }}>开机自启与 Win10 / Win11 性能无损加速（0 常驻 · 任务管理器同步 · 随时一键还原）</b>
+                    <span className="badge b-safe">免管理员提权</span>
+                  </div>
+                  <div className="sub" style={{ marginTop: 3 }}>
+                    借鉴 GitHub 主流开源优化方案并针对设计院深度定制：<b>自动白名单保护 CAD / BIM 加密狗授权、企业微信、安全准入及绘图仪驱动</b>；采用系统原生无损开关（绝不暴力删除注册表项或精简系统组件），并在首次优化前自动保存本地快照，随时可一键恢复原状。
+                  </div>
+                </div>
+                <div className="row">
+                  <button className="btn btn-o btn-s" disabled={busy !== ""} onClick={() => void runAct("optSync", "读取启动项状态失败", refreshOptimizer)}>
+                    <RefreshCw size={13} className={busy === "optSync" ? "spin" : ""} /><span>刷新状态</span>
+                  </button>
+                  {optInfo?.hasBackup && (
+                    <button
+                      className="btn btn-o"
+                      disabled={busy !== ""}
+                      title={optInfo.backupUpdatedAt ? `最近快照记录：${optInfo.backupUpdatedAt}` : "恢复到本软件优化前的原始系统状态"}
+                      onClick={() => void runAct("optRestore", "恢复初始状态失败", async () => {
+                        setOptMsg(null);
+                        setOptInfo(await api.restoreOptimizerBackup());
+                        setOptMsg("已按本地备份快照完整恢复至优化前的系统原始状态！");
+                      })}
+                    >
+                      <RotateCcw size={14} className={busy === "optRestore" ? "spin" : ""} />
+                      <span>{busy === "optRestore" ? "正在还原..." : "一键恢复优化前原状"}</span>
+                    </button>
+                  )}
+                  <button
+                    className="btn btn-p"
+                    disabled={busy !== "" || !optInfo || (optInfo.recommendDisableCount === 0 && optInfo.pendingTweaksCount === 0)}
+                    onClick={() => void runAct("optAll", "一键提速执行出错", async () => {
+                      setOptMsg(null);
+                      const res = await api.applyRecommendedOptimizations();
+                      setOptInfo(res.overview);
+                      setHistory(await api.getCleanHistory());
+                      setOptMsg(`一键安全提速完成！已无损禁用 ${res.disabledStartups} 个拖慢开机的冗余自启项，并启用 ${res.appliedTweaks} 项 Win10/11 后台减负优化（设计院核心软件均已白名单保护，原始状态已自动备份）。`);
+                    })}
+                  >
+                    <Zap size={15} className={busy === "optAll" ? "spin" : ""} />
+                    <span>
+                      {busy === "optAll"
+                        ? "正在应用无损优化..."
+                        : optInfo && optInfo.recommendDisableCount + optInfo.pendingTweaksCount > 0
+                          ? `一键安全提速（可优化 ${optInfo.recommendDisableCount + optInfo.pendingTweaksCount} 项）`
+                          : "✓ 推荐加速项已全部就绪"}
+                    </span>
+                  </button>
+                </div>
+              </div>
+              {optMsg && <div className="banner bn-ok"><CheckCircle2 size={17} /><span>{optMsg}</span></div>}
+              {optInfo?.hasBackup && (
+                <div className="xs">
+                  🛡️ 已建立本地回滚快照{optInfo.backupUpdatedAt ? `（最近更新：${optInfo.backupUpdatedAt}）` : ""}：所有改动均可通过右上角「一键恢复优化前原状」或下方单项开关随时无损撤回。
+                </div>
+              )}
+            </section>
+
+            <section className="card col">
+              <div className="row-sb">
+                <div>
+                  <div className="row">
+                    <b style={{ fontSize: 15.5 }}>开机自启应用管理（与 Windows 任务管理器「启动应用」实时双向同步）</b>
+                    {optInfo && <span className="badge b-gray">共检测到 {optInfo.startupItems.length} 项</span>}
+                  </div>
+                  <div className="sub">采用系统 `StartupApproved` 原生状态位切换，<b>不删除软件原有自启配置</b>；禁用后仅开机不自动后台拉起，平时双击桌面图标使用 100% 不受影响。</div>
+                </div>
+                {optInfo && optInfo.startupItems.length > 0 && (
+                  <div className="row">
+                    {([
+                      ["all", `全部 (${optInfo.startupItems.length})`],
+                      ["recommend_disable", `建议禁用 (${optInfo.startupItems.filter((x) => x.advice === "recommend_disable").length})`],
+                      ["optional", `按需自选 (${optInfo.startupItems.filter((x) => x.advice === "optional").length})`],
+                      ["protected", `设计院保护 (${optInfo.startupItems.filter((x) => x.advice === "protected").length})`],
+                    ] as const).map(([k, lbl]) => (
+                      <button key={k} className={`btn btn-s ${startupFilter === k ? "btn-p" : "btn-o"}`} onClick={() => setStartupFilter(k)}>
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {!optInfo || optInfo.startupItems.length === 0 ? (
+                <div className="banner bn-ok"><CheckCircle2 size={17} /><span>当前账号下未检测到额外的第三方开机自启项，开机启动链非常干净。</span></div>
+              ) : (
+                optInfo.startupItems
+                  .filter((item) => startupFilter === "all" || item.advice === startupFilter)
+                  .map((item) => {
+                    const advMeta =
+                      item.advice === "recommend_disable"
+                        ? { cls: "b-warn", text: "建议禁用提速" }
+                        : item.advice === "protected"
+                          ? { cls: "b-safe", text: "🛡️ 设计院白名单保护" }
+                          : { cls: "b-gray", text: "按需自选" };
+                    return (
+                      <div
+                        className="item-box row-sb"
+                        style={{ background: !item.enabled ? "#f8fafc" : item.advice === "protected" ? "#f0fdf4" : "#fff" }}
+                        key={item.id}
+                      >
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div className="row">
+                            <b>{item.name}</b>
+                            <span className={`badge ${item.enabled ? "b-warn" : "b-safe"}`}>
+                              {item.enabled ? "当前：随开机自启" : "✓ 已禁用自启"}
+                            </span>
+                            <span className={`badge ${advMeta.cls}`}>{advMeta.text}</span>
+                            <span className="badge b-gray">{item.sourceLabel}</span>
+                            {item.requiresAdmin && !optInfo.isElevated && (
+                              <span className="badge b-deep">系统全局项（需管理员权限修改）</span>
+                            )}
+                          </div>
+                          <div className="sub" style={{ marginTop: 2 }}>{item.reason}</div>
+                          <div className="mono" style={{ marginTop: 2 }}>{item.command}</div>
+                        </div>
+                        <div className="row" style={{ flexShrink: 0 }}>
+                          <button
+                            className={`btn btn-s ${item.enabled ? "btn-p" : "btn-o"}`}
+                            disabled={busy !== "" || !item.canToggle}
+                            title={!item.canToggle ? "系统全局 (HKLM) 启动项需右键以管理员身份运行方可切换" : ""}
+                            onClick={() => void runAct(`st_${item.id}`, "切换启动项状态失败", async () => {
+                              setOptMsg(null);
+                              const next = await api.setStartupEnabled(item.id, !item.enabled);
+                              setOptInfo(next);
+                              setOptMsg(`已${item.enabled ? "禁用" : "恢复"}「${item.name}」的开机自启（Windows 任务管理器已同步更新）。`);
+                            })}
+                          >
+                            {item.enabled ? "禁用开机自启" : "恢复开机自启"}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+              )}
+            </section>
+
+            <section className="card col">
+              <div>
+                <div className="row">
+                  <b style={{ fontSize: 15.5 }}>Win10 / Win11 办公流畅度与后台减负规则（纯当前用户级 · 免提权 · 零系统破坏）</b>
+                </div>
+                <div className="sub">精选自 `hellzerg/optimizer`、`WinUtil` 与 `SophiApp` 成熟办公规则集，仅调控微软官方公开的用户态开关，严禁触碰打印服务、网络共享、系统更新与任何驱动。</div>
+              </div>
+              {optInfo?.tweaks.map((tw) => (
+                <div className="item-box row-sb" style={{ background: tw.optimized ? "#f0fdf4" : "#fff" }} key={tw.id}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div className="row">
+                      <b>{tw.title}</b>
+                      <span className={`badge ${tw.optimized ? "b-safe" : "b-warn"}`}>{tw.optimized ? "✓ 已优化生效" : "未开启优化"}</span>
+                      <span className="badge b-gray">{tw.category}</span>
+                      {tw.recommended && <span className="badge b-safe">推荐开启</span>}
+                    </div>
+                    <div className="sub" style={{ marginTop: 2 }}>{tw.description}</div>
+                    <div className="tip">🛡️ {tw.safetyNote}</div>
+                  </div>
+                  <div className="row" style={{ flexShrink: 0 }}>
+                    <button
+                      className={`btn btn-s ${tw.optimized ? "btn-o" : "btn-p"}`}
+                      disabled={busy !== ""}
+                      onClick={() => void runAct(`tw_${tw.id}`, "修改系统优化项失败", async () => {
+                        setOptMsg(null);
+                        const next = await api.setSystemTweak(tw.id, !tw.optimized);
+                        setOptInfo(next);
+                        setOptMsg(`${!tw.optimized ? "已开启优化" : "已恢复默认"}：「${tw.title}」（部分任务栏/视觉项在注销重登或重启资源管理器后完全生效）。`);
+                      })}
+                    >
+                      {tw.optimized ? "恢复系统默认" : "开启此项优化"}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </section>
+          </>
+        )}
+
         {tab === "history" && (
           <>
             <section className="card col">
@@ -1068,11 +1261,25 @@ export const App: React.FC = () => {
                     <div className="row">
                       <b>{h.finishedAt}</b>
                       <span className={`badge ${h.triggerMode !== "manual" ? "b-safe" : "b-gray"}`}>{TRIGGER_LABELS[h.triggerMode] ?? "手动清理"}</span>
-                      <span className="xs">{h.triggerMode.endsWith("_relocate") ? "NTFS 校验迁移" : h.useRecycleBin ? "回收站保护" : "直接清理"} · {h.durationMs} ms</span>
+                      <span className="xs">
+                        {h.triggerMode === "sys_optimize"
+                          ? "无损注册表提速"
+                          : h.triggerMode.endsWith("_relocate")
+                            ? "NTFS 校验迁移"
+                            : h.useRecycleBin
+                              ? "回收站保护"
+                              : "直接清理"} · {h.durationMs} ms
+                      </span>
                     </div>
-                    <b style={{ color: "var(--ok)" }}>释放 {fmtBytes(h.freedBytes)}（{h.deletedCount} 项）</b>
+                    <b style={{ color: "var(--ok)" }}>
+                      {h.triggerMode === "sys_optimize" ? `优化 ${h.deletedCount} 项` : `释放 ${fmtBytes(h.freedBytes)}（${h.deletedCount} 项）`}
+                    </b>
                   </div>
-                  {h.details.length > 0 && <div className="xs">{h.details.map((d) => `${d.ruleName} (${fmtBytes(d.freedBytes)})`).join(" · ")}</div>}
+                  {h.details.length > 0 && (
+                    <div className="xs">
+                      {h.details.map((d) => (h.triggerMode === "sys_optimize" ? d.ruleName : `${d.ruleName} (${fmtBytes(d.freedBytes)})`)).join(" · ")}
+                    </div>
+                  )}
                 </div>
               ))}
             </section>

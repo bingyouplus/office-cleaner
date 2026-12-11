@@ -229,6 +229,53 @@ pub struct UserFoldersRelocateResult {
     pub freed_c_bytes: u64, pub moved_files: usize, pub duration_ms: u64, pub overview: UserFoldersOverview,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupEntry {
+    pub id: String,
+    pub name: String,
+    pub raw_key: String,
+    pub command: String,
+    pub source_label: String,
+    pub enabled: bool,
+    pub requires_admin: bool,
+    pub can_toggle: bool,
+    pub advice: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemTweakItem {
+    pub id: String,
+    pub title: String,
+    pub category: String,
+    pub description: String,
+    pub safety_note: String,
+    pub recommended: bool,
+    pub optimized: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptimizerOverview {
+    pub is_elevated: bool,
+    pub startup_items: Vec<StartupEntry>,
+    pub tweaks: Vec<SystemTweakItem>,
+    pub recommend_disable_count: usize,
+    pub pending_tweaks_count: usize,
+    pub has_backup: bool,
+    pub backup_updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptimizerActionResult {
+    pub disabled_startups: usize,
+    pub applied_tweaks: usize,
+    pub overview: OptimizerOverview,
+}
+
 pub fn resolve_data_dir() -> (PathBuf, bool) {
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
         if dir.join("portable.flag").exists() {

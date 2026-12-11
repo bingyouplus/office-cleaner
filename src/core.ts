@@ -107,6 +107,24 @@ export interface UserFoldersRelocateResult {
   targetBackupRoot: string; migratedFolders: string[]; freedCBytes: number;
   movedFiles: number; durationMs: number; overview: UserFoldersOverview;
 }
+export type StartupAdvice = "recommend_disable" | "optional" | "protected";
+export interface StartupEntry {
+  id: string; name: string; rawKey: string; command: string; sourceLabel: string;
+  enabled: boolean; requiresAdmin: boolean; canToggle: boolean;
+  advice: StartupAdvice; reason: string;
+}
+export interface SystemTweakItem {
+  id: string; title: string; category: string; description: string;
+  safetyNote: string; recommended: boolean; optimized: boolean;
+}
+export interface OptimizerOverview {
+  isElevated: boolean; startupItems: StartupEntry[]; tweaks: SystemTweakItem[];
+  recommendDisableCount: number; pendingTweaksCount: number;
+  hasBackup: boolean; backupUpdatedAt: string | null;
+}
+export interface OptimizerActionResult {
+  disabledStartups: number; appliedTweaks: number; overview: OptimizerOverview;
+}
 
 let onAuthDenied: (() => void) | null = null;
 export const bindAuthGuard = (cb: () => void) => { onAuthDenied = cb; };
@@ -150,6 +168,11 @@ export const api = {
   deleteDedupFiles: (paths: string[]) => call<DedupDeleteResult>("delete_dedup_files", { paths }),
   pickFoldersDialog: () => call<string[]>("pick_folders_dialog"),
   openInExplorer: (path: string) => call<void>("open_in_explorer", { path }),
+  getOptimizerState: () => call<OptimizerOverview>("get_optimizer_state"),
+  setStartupEnabled: (id: string, enabled: boolean) => call<OptimizerOverview>("set_startup_enabled", { id, enabled }),
+  setSystemTweak: (id: string, optimize: boolean) => call<OptimizerOverview>("set_system_tweak", { id, optimize }),
+  applyRecommendedOptimizations: () => call<OptimizerActionResult>("apply_recommended_optimizations"),
+  restoreOptimizerBackup: () => call<OptimizerOverview>("restore_optimizer_backup"),
 };
 
 export function fmtBytes(b: number): string {
@@ -267,5 +290,6 @@ export const TRIGGER_LABELS: Record<string, string> = {
   profile_relocate: "个人资料整体迁移",
   wps_relocate: "WPS无损搬迁",
   dedup_clean: "重复文件清理",
+  sys_optimize: "开机与系统加速",
   manual: "手动清理",
 };

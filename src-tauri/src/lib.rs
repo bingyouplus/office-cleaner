@@ -1,6 +1,7 @@
 pub mod dedup;
 pub mod engine;
 pub mod models;
+pub mod optimizer;
 pub mod profile_dirs;
 pub mod rules;
 pub mod scheduler;
@@ -150,6 +151,27 @@ async fn delete_dedup_files(paths: Vec<String>) -> Result<DedupDeleteResult, Str
     bg(move || dedup::trash_duplicate_files(&paths)).await?
 }
 
+#[tauri::command]
+async fn get_optimizer_state() -> Result<OptimizerOverview, String> {
+    bg(optimizer::get_optimizer_overview).await
+}
+#[tauri::command]
+async fn set_startup_enabled(id: String, enabled: bool) -> Result<OptimizerOverview, String> {
+    bg(move || optimizer::set_startup_item_enabled(&id, enabled)).await?
+}
+#[tauri::command]
+async fn set_system_tweak(id: String, optimize: bool) -> Result<OptimizerOverview, String> {
+    bg(move || optimizer::set_system_tweak_state(&id, optimize)).await?
+}
+#[tauri::command]
+async fn apply_recommended_optimizations() -> Result<OptimizerActionResult, String> {
+    bg(optimizer::apply_recommended_all).await?
+}
+#[tauri::command]
+async fn restore_optimizer_backup() -> Result<OptimizerOverview, String> {
+    bg(optimizer::restore_all_from_backup).await?
+}
+
 pub fn run_silent_scheduled_clean() {
     if !system::check_org_permission() { return; }
     engine::run_headless_scheduled_clean();
@@ -171,7 +193,9 @@ pub fn run() {
             get_storage_advisors, open_in_explorer, pick_folders_dialog, get_wps_relocation,
             relocate_wps_dir, repair_wps_junction, get_user_folders_status,
             relocate_user_folders, get_dedup_state, save_dedup_settings,
-            run_dedup_now, delete_dedup_files,
+            run_dedup_now, delete_dedup_files, get_optimizer_state,
+            set_startup_enabled, set_system_tweak, apply_recommended_optimizations,
+            restore_optimizer_backup,
         ])
         .run(tauri::generate_context!())
         .expect("启动 OfficeClean 失败");
