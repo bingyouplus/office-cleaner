@@ -4,9 +4,10 @@ import {
   Files, FolderOpen, HardDrive, History, Lock, Plus, RefreshCw, Search, ShieldCheck, Sparkles, Trash2, Wrench,
 } from "lucide-react";
 import {
-  api, bindAuthGuard, CATEGORIES, DEDUP_CATS, fmtBytes, fmtDate, fmtDateTime, RISKS, TRIGGER_LABELS, WEEKDAYS,
-  type AppConfig, type CleanReport, type CleanRule, type DedupCat, type DedupConfig,
-  type DedupOverview, type DedupReport, type DiskSpaceInfo, type LargeFileEntry,
+  api, bindAuthGuard, CATEGORIES, DEDUP_FILE_TYPES, fmtBytes, fmtDate, fmtDateTime,
+  resolveDedupGroupType, RISKS, TRIGGER_LABELS, WEEKDAYS,
+  type AppConfig, type CleanReport, type CleanRule, type DedupConfig,
+  type DedupOverview, type DedupReport, type DedupTypeKey, type DiskSpaceInfo, type LargeFileEntry,
   type OfficeStorageAdvisorItem, type RuleCategory, type RuleScanResult, type ScanSummary,
   type ScheduleConfig, type ScheduleStatus, type UserFoldersOverview, type WpsRelocationOverview,
 } from "./core";
@@ -79,7 +80,7 @@ export const App: React.FC = () => {
   const [dedupReport, setDedupReport] = useState<DedupReport | null>(null);
   const [dedupSelected, setDedupSelected] = useState<Set<string>>(new Set());
   const [dedupDirInput, setDedupDirInput] = useState("");
-  const [dedupCat, setDedupCat] = useState<DedupCat>("all");
+  const [dedupTypes, setDedupTypes] = useState<Set<DedupTypeKey>>(new Set());
   const [dedupLimit, setDedupLimit] = useState(80);
   const [dedupMsg, setDedupMsg] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<{ prof?: boolean; wps?: boolean; dedup?: boolean }>({});
@@ -186,19 +187,36 @@ export const App: React.FC = () => {
     return { count, bytes };
   }, [dedupReport, dedupSelected]);
 
-  const dedupCatCounts = useMemo(() => {
-    const c: Record<string, number> = { all: dedupReport?.groups.length ?? 0 };
+  const dedupTypeStats = useMemo(() => {
+    const m: Record<string, { groups: number; bytes: number }> = {};
+    for (const t of DEDUP_FILE_TYPES) m[t.key] = { groups: 0, bytes: 0 };
     for (const g of dedupReport?.groups ?? []) {
-      const k = g.category || "other";
-      c[k] = (c[k] ?? 0) + 1;
+      const k = resolveDedupGroupType(g);
+      m[k].groups += 1;
+      m[k].bytes += g.reclaimableBytes;
     }
-    return c;
+    return m;
   }, [dedupReport]);
 
   const filteredDedupGroups = useMemo(
-    () => (dedupReport?.groups ?? []).filter((g) => dedupCat === "all" || (g.category || "other") === dedupCat),
-    [dedupReport, dedupCat]
+    () => (dedupReport?.groups ?? []).filter((g) => dedupTypes.size === 0 || dedupTypes.has(resolveDedupGroupType(g))),
+    [dedupReport, dedupTypes]
   );
+
+  const filteredSelStats = useMemo(() => {
+    let count = 0, bytes = 0;
+    for (const g of filteredDedupGroups) for (const f of g.files) if (dedupSelected.has(f.path)) { count++; bytes += g.sizeBytes; }
+    return { count, bytes };
+  }, [filteredDedupGroups, dedupSelected]);
+
+  const toggleDedupType = (key: DedupTypeKey) => {
+    setDedupTypes((prev) => {
+      const next = new Set(prev);
+      next.has(key) ? next.delete(key) : next.add(key);
+      return next;
+    });
+    setDedupLimit(80);
+  };
 
   const grouped = useMemo(() => {
     const base: RuleScanResult[] = summary ? summary.results
@@ -523,8 +541,9 @@ export const App: React.FC = () => {
                     <HardDrive size={17} color="#2563eb" />
                     <b style={{ fontSize: 15.5 }}>系统个人资料夹 · 一键整体迁移（文档 / 桌面 / 下载 / 图片 / 收藏夹）</b>
                     {profInfo && <span className={`badge ${profInfo.anyOnC ? "b-warn" : "b-safe"}`}>{profInfo.anyOnC ? `C盘待迁共 ${fmtBytes(profInfo.totalCBytes)}（含安全余量需 ${fmtBytes(profInfo.requiredBytes)}）` : "✓ 全部已在非 C 盘"}</span>}
+                    {profInfo?.currentUser && <span className="badge b-gray">当前账号：{profInfo.currentUser}（多用户独立隔离 · 免管理员权限）</span>}
                   </div>
-                  <div className="sub">统一存放到所选盘符的 <b>「资料备份\文档、桌面、下载、图片、收藏夹」</b> 对应目录；采用「系统位置重定向 + 原C盘透明目录联接」双保险，微信聊天记录与 CAD 历史记录 100% 不断链。</div>
+                  <div className="sub">自动按当前登录账号隔离存放到所选盘符的 <b>「{selectedProfDriveObj?.targetRoot ?? `资料备份\\${profInfo?.currentUser || "当前用户"}`}\文档、桌面、下载、图片、收藏夹」</b>；同一台电脑多用户互不覆盖、互不抢占权限，采用「系统位置重定向 + 原C盘透明目录联接」双保险不断链。</div>
                 </div>
                 <button className="btn btn-o btn-s" onClick={() => void refreshProfileDirs()} disabled={busy === "prof"}>重新检测状态</button>
               </div>
@@ -565,12 +584,18 @@ export const App: React.FC = () => {
                       <select className="inp" value={profDrive} onChange={(e) => setProfDrive(e.target.value)}>
                         {profInfo.drives.map((d) => (
                           <option key={d.mountPoint} value={d.mountPoint} disabled={!d.canFit}>
-                            {d.mountPoint}（可用 {fmtBytes(d.availableBytes)} · {d.canFit ? `空间充足 → 存入 ${d.targetRoot}` : `空间不足，需 ${fmtBytes(profInfo.requiredBytes)}`}）
+                            {d.mountPoint}（可用 {fmtBytes(d.availableBytes)} / 共 {fmtBytes(d.totalBytes)} · {d.canFit ? `空间与写权限正常 → 存入 ${d.targetRoot}` : !d.writable ? `无写入权限：${d.blockReason || "拒绝访问"}` : `空间不足，需 ${fmtBytes(profInfo.requiredBytes)}`}）
                           </option>
                         ))}
                       </select>
                     )}
-                    {!hasFitDriveForProf && profInfo.drives.length > 0 && <span className="badge b-deep">所有其他盘符剩余空间均不足以容纳当前资料！</span>}
+                    {!hasFitDriveForProf && profInfo.drives.length > 0 && (
+                      <span className="badge b-deep">
+                        {profInfo.drives.every((d) => !d.writable)
+                          ? "其他分区限制了当前普通账号写入，请由本机管理员放开该盘写入权限！"
+                          : "其他本地分区当前可用空间（或账号磁盘配额）均不足以容纳待迁资料！"}
+                      </span>
+                    )}
                   </div>
                   <div className="row" style={{ gap: 12 }}>
                     <label className="row sub" style={{ cursor: "pointer" }}>
@@ -797,7 +822,7 @@ export const App: React.FC = () => {
                         setDedupMsg(st.config.enabled && st.config.scanDirs.length > 0 ? "已保存并激活 Windows 闲时无感查重探针！" : "已保存查重配置（后台自动查重已关闭）。");
                       })}><CalendarClock size={15} /><span>{busy === "dedup" ? "处理中..." : "保存闲时规则"}</span></button>
                       <button className="btn btn-p" disabled={busy !== "" || !draftDedup.scanDirs.length} onClick={() => void runAct("dedup", "查重扫描中止", async () => {
-                        setDedupMsg(null); setDedupCat("all"); setDedupLimit(80);
+                        setDedupMsg(null); setDedupTypes(new Set()); setDedupLimit(80);
                         const rep = await api.runDedupNow(draftDedup);
                         setDedupReport(rep); setDedupSelected(buildSmartDedupSet(rep, cfg?.excludedPaths));
                         const st = await api.getDedupState(); if (st) { setDedupInfo(st); setDraftDedup(st.config); }
@@ -825,10 +850,18 @@ export const App: React.FC = () => {
                 </div>
                 {dedupReport && dedupReport.groups.length > 0 && (
                   <div className="row">
-                    {dedupCat === "all" ? (
-                      <button className="btn btn-o btn-s" onClick={() => setDedupSelected(buildSmartDedupSet(dedupReport, cfg?.excludedPaths))}>智能勾选副本（含微信重复件）</button>
+                    {dedupTypes.size === 0 ? (
+                      <button className="btn btn-o btn-s" onClick={() => setDedupSelected(buildSmartDedupSet(dedupReport, cfg?.excludedPaths))}>智能勾选全部副本（含微信重复件）</button>
                     ) : (
                       <>
+                        <button className="btn btn-p btn-s" onClick={() => {
+                          const n = new Set<string>();
+                          for (const g of filteredDedupGroups) {
+                            const picks = g.files.filter((f) => f.suggestedRemove && !f.isKeeper && !isUnderExclusions(f.path, cfg?.excludedPaths));
+                            (picks.length >= g.files.length ? picks.slice(1) : picks).forEach((f) => n.add(f.path));
+                          }
+                          setDedupSelected(n);
+                        }}>仅勾选所选类型副本</button>
                         <button className="btn btn-o btn-s" onClick={() => {
                           const n = new Set(dedupSelected);
                           for (const g of filteredDedupGroups) {
@@ -837,44 +870,96 @@ export const App: React.FC = () => {
                             (picks.length >= g.files.length ? picks.slice(1) : picks).forEach((f) => n.add(f.path));
                           }
                           setDedupSelected(n);
-                        }}>智能勾选本分类副本</button>
+                        }}>追加勾选所选类型</button>
                         <button className="btn btn-o btn-s" onClick={() => {
                           const n = new Set(dedupSelected);
                           for (const g of filteredDedupGroups) for (const f of g.files) n.delete(f.path);
                           setDedupSelected(n);
-                        }}>取消本分类</button>
+                        }}>取消所选类型</button>
                       </>
                     )}
-                    <button className="btn btn-o btn-s" onClick={() => setDedupSelected(new Set())}>全不选</button>
+                    <button className="btn btn-o btn-s" onClick={() => setDedupSelected(new Set())}>清空勾选</button>
                   </div>
                 )}
               </div>
 
               {dedupReport && dedupReport.groups.length > 0 && (
-                <div className="row">
-                  {DEDUP_CATS.map(([key, label]) => {
-                    const cnt = dedupCatCounts[key] ?? 0;
-                    if (key !== "all" && cnt === 0) return null;
-                    return (
-                      <button key={key} className={`btn btn-s ${dedupCat === key ? "btn-p" : "btn-o"}`} onClick={() => { setDedupCat(key); setDedupLimit(80); }}>
-                        <span>{label} ({cnt})</span>
+                <div className="item-box col" style={{ gap: 8 }}>
+                  <div className="row-sb">
+                    <div className="row">
+                      <b style={{ fontSize: 13 }}>按文件类型勾选筛选（可勾选一类或多类只看指定文件，如 Office / 图片 / 视频）：</b>
+                      <span className="badge b-gray">
+                        当前展示 {filteredDedupGroups.length} / {dedupReport.groups.length} 组
+                      </span>
+                    </div>
+                    {dedupTypes.size > 0 && (
+                      <button className="btn btn-o btn-s" onClick={() => { setDedupTypes(new Set()); setDedupLimit(80); }}>
+                        显示全部类型 ({dedupReport.groups.length})
                       </button>
-                    );
-                  })}
+                    )}
+                  </div>
+                  <div className="type-grid">
+                    {DEDUP_FILE_TYPES.map((spec) => {
+                      const st = dedupTypeStats[spec.key] ?? { groups: 0, bytes: 0 };
+                      const on = dedupTypes.has(spec.key);
+                      return (
+                        <label
+                          key={spec.key}
+                          className={`type-chip ${on ? "on" : ""} ${st.groups === 0 ? "zero" : ""}`}
+                          title={spec.extsHint}
+                        >
+                          <input
+                            type="checkbox"
+                            className="chk"
+                            style={{ marginTop: 2 }}
+                            checked={on}
+                            onChange={() => toggleDedupType(spec.key)}
+                          />
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div className="row-sb" style={{ gap: 6 }}>
+                              <b style={{ fontSize: 13 }}>{spec.label}</b>
+                              <span className={`badge ${st.groups > 0 ? (on ? "b-safe" : "b-warn") : "b-gray"}`}>
+                                {st.groups > 0 ? `${st.groups}组 · ${fmtBytes(st.bytes)}` : "0组"}
+                              </span>
+                            </div>
+                            <div className="xs" style={{ marginTop: 2, lineHeight: 1.35 }}>
+                              {spec.exts.length > 0 ? `.${spec.exts.slice(0, 7).join(" / .")}${spec.exts.length > 7 ? " 等" : ""}` : "其他扩展名文件"}
+                            </div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  {dedupTypes.size > 0 && (
+                    <div className="xs" style={{ color: "#1d4ed8" }}>
+                      📌 已勾选类型涵盖格式：
+                      {DEDUP_FILE_TYPES.filter((s) => dedupTypes.has(s.key)).map((s) => `【${s.label}】${s.extsHint}`).join("；")}
+                    </div>
+                  )}
                 </div>
               )}
 
               {dedupReport?.interruptedByUser && <div className="banner bn-info"><span>💡 上次闲时扫描期间检测到您操作键鼠，已在 10ms 内自动无感暂停并保存增量哈希断点，下次空闲将继续完成。</span></div>}
               {!dedupReport ? <div className="xs">暂无查重报告。配置好上方查重目录后，可等待电脑空闲自动生成，或点击「立即扫描查重」。</div>
                 : !dedupReport.groups.length ? <div className="banner bn-ok"><CheckCircle2 size={17} /><span>所选文件夹非常干净，未发现任何完全相同的重复文件（已扫描 {dedupReport.scannedFiles} 个达标文件）。</span></div>
-                : (
+                : filteredDedupGroups.length === 0 ? (
+                  <div className="banner bn-info">
+                    <span>当前勾选的文件类型下暂无重复文件组，可勾选其他文件类型或点击右上角「显示全部类型」。</span>
+                  </div>
+                ) : (
                 <>
                   {filteredDedupGroups.slice(0, dedupLimit).map((g, gi) => {
                     const uncheckedCnt = g.files.filter((x) => !dedupSelected.has(x.path)).length;
+                    const gType = resolveDedupGroupType(g);
+                    const gTypeLabel = DEDUP_FILE_TYPES.find((t) => t.key === gType)?.label ?? "其他格式";
                     return (
                       <div className="cat" key={`${g.hash}-${gi}`}>
                         <div className="cat-hd row-sb" style={{ padding: "9px 14px" }}>
-                          <div className="row"><b>第 {gi + 1} 组 · 单文件 {fmtBytes(g.sizeBytes)} × {g.files.length} 份</b><span className="mono">BLAKE3: {g.hash.slice(0, 12)}…</span></div>
+                          <div className="row">
+                            <b>第 {gi + 1} 组 · 单文件 {fmtBytes(g.sizeBytes)} × {g.files.length} 份</b>
+                            <span className="badge b-gray">{gTypeLabel}</span>
+                            <span className="mono">BLAKE3: {g.hash.slice(0, 12)}…</span>
+                          </div>
                           <span className="badge b-warn">本组可省 {fmtBytes(g.reclaimableBytes)}</span>
                         </div>
                         {g.files.map((f) => {
@@ -921,7 +1006,12 @@ export const App: React.FC = () => {
                   <div className="foot-bar row-sb">
                     <span className="sub">🛡️ 双重防呆保护：每组必留 ≥1 份未改动原件 + 批量移入 Windows 回收站可随时还原</span>
                     <div className="row">
-                      <span>已选 {dedupSelStats.count} 项副本，预计释放：<b style={{ fontSize: 16, color: "var(--ok)" }}>{fmtBytes(dedupSelStats.bytes)}</b></span>
+                      <span>
+                        {dedupTypes.size > 0 && dedupSelStats.count !== filteredSelStats.count
+                          ? <>当前类型已选 {filteredSelStats.count} 项（全部共选 {dedupSelStats.count} 项），预计释放：</>
+                          : <>已选 {dedupSelStats.count} 项副本，预计释放：</>}
+                        <b style={{ fontSize: 16, color: "var(--ok)" }}>{fmtBytes(dedupSelStats.bytes)}</b>
+                      </span>
                       <button className="btn btn-ok" disabled={!dedupSelStats.count || busy !== ""} onClick={() => void runAct("dedupDel", "清理重复文件出错", async () => {
                         setDedupMsg(null);
                         const res = await api.deleteDedupFiles(Array.from(dedupSelected));

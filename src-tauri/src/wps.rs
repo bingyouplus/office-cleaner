@@ -3,8 +3,8 @@ use crate::models::{
     WpsRelocateResult, WpsRelocationOverview,
 };
 use crate::system::{
-    copy_dir_parallel_verified, get_running_process_names, is_reparse_or_dehydrated,
-    list_non_c_ntfs_drives, par_fold, read_junction_target, remove_dir_fast,
+    copy_dir_parallel_verified, get_running_process_names, humanize_io_err, is_reparse_or_dehydrated,
+    list_non_c_ntfs_drives, par_fold, read_junction_target, remove_dir_fast, resolve_user_isolated_root,
 };
 use chrono::Local;
 use std::fs;
@@ -72,7 +72,11 @@ pub fn inspect_wps_relocation() -> WpsRelocationOverview {
     let total_c_bytes: u64 = folders.iter().filter(|f| !f.already_migrated).map(|f| f.c_drive_bytes).sum();
     let lad = std::env::var("LOCALAPPDATA").unwrap_or_default();
     let wps_installed_on_c = !folders.is_empty() || [format!("{lad}\\Kingsoft\\WPS Office"), "C:\\Program Files\\Kingsoft\\WPS Office".into(), "C:\\Program Files (x86)\\Kingsoft\\WPS Office".into()].iter().any(|p| Path::new(p).exists());
-    WpsRelocationOverview { wps_installed_on_c, total_c_bytes, should_alert: total_c_bytes >= 100 * 1024 * 1024, editor_running, daemon_running, target_drives: list_non_c_ntfs_drives(512 * 1024 * 1024), folders }
+    let target_drives = list_non_c_ntfs_drives(512 * 1024 * 1024)
+        .into_iter()
+        .filter(|d| resolve_user_isolated_root(&d.mount_point, "WPS_Moved_Data").1)
+        .collect();
+    WpsRelocationOverview { wps_installed_on_c, total_c_bytes, should_alert: total_c_bytes >= 100 * 1024 * 1024, editor_running, daemon_running, target_drives, folders }
 }
 
 fn stop_wps_daemons_gracefully() {
@@ -119,8 +123,11 @@ pub fn relocate_wps_folder(folder_id: &str, target_drive: &str) -> Result<WpsRel
         return Err("目标盘剩余空间不足（需预留 256 MB 余量）".into());
     }
 
+    let (base, writable, block_reason) = resolve_user_isolated_root(&drive.mount_point, "WPS_Moved_Data");
+    if !writable {
+        return Err(format!("目标盘 {} 当前系统账号无写入权限：{}", drive.mount_point, block_reason.unwrap_or_else(|| "拒绝访问".into())));
+    }
     stop_wps_daemons_gracefully();
-    let base = PathBuf::from(&drive.mount_point).join("WPS_Moved_Data");
     let dst = if base.join(slug).exists() { base.join(format!("{slug}_{}", Local::now().format("%Y%m%d_%H%M%S"))) } else { base.join(slug) };
 
     let (copied_count, copied_bytes) = match copy_dir_parallel_verified(&src_path, &dst, false, |_| false) {
@@ -132,7 +139,7 @@ pub fn relocate_wps_folder(folder_id: &str, target_drive: &str) -> Result<WpsRel
     if bak.exists() { let _ = remove_dir_fast(&bak); }
     if let Err(e) = fs::rename(&src_path, &bak) {
         let _ = remove_dir_fast(&dst);
-        return Err(format!("仍有后台进程占用 WPS 文件无法切换（{e}），原数据毫发无损。"));
+        return Err(format!("仍有后台进程占用 WPS 文件无法切换（{}），原数据毫发无损。", humanize_io_err(&e)));
     }
 
     #[cfg(target_os = "windows")]
@@ -141,7 +148,7 @@ pub fn relocate_wps_folder(folder_id: &str, target_drive: &str) -> Result<WpsRel
     let j_res: std::io::Result<()> = Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "Windows only"));
     if let Err(e) = j_res {
         let _ = fs::remove_dir(&src_path); let _ = fs::rename(&bak, &src_path); let _ = remove_dir_fast(&dst);
-        return Err(format!("建立目录联接失败，已无损回滚原目录: {e}"));
+        return Err(format!("建立目录联接失败，已无损回滚原目录: {}", humanize_io_err(&e)));
     }
 
     let _ = remove_dir_fast(&bak);

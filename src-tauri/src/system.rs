@@ -9,6 +9,122 @@ use walkdir::WalkDir;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 
+#[cfg(target_os = "windows")]
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetDriveTypeW(lp_root_path_name: *const u16) -> u32;
+    fn QueryDosDeviceW(lp_device_name: *const u16, lp_target_path: *mut u16, ucch_max: u32) -> u32;
+    fn GetDiskFreeSpaceExW(
+        lp_directory_name: *const u16,
+        lp_free_bytes_available_to_caller: *mut u64,
+        lp_total_number_of_bytes: *mut u64,
+        lp_total_number_of_free_bytes: *mut u64,
+    ) -> i32;
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "shell32")]
+extern "system" {
+    fn IsUserAnAdmin() -> i32;
+}
+
+/// 将 Windows 原生 I/O 错误（含缺失语言包导致的 FormatMessageW 15105 乱码）转译为清晰可读的中文诊断
+pub fn humanize_io_err(e: &std::io::Error) -> String {
+    match e.raw_os_error() {
+        Some(5) => "拒绝访问（错误码 5：目标目录已被本机其他登录账号权限锁定、受安全软件拦截或该分区限制普通用户写入）".into(),
+        Some(19) => "目标磁盘处于只读写保护状态（错误码 19）".into(),
+        Some(32) | Some(33) => "文件或文件夹正被其他程序或已打开的资源管理器窗口占用（错误码 32）".into(),
+        Some(39) | Some(112) => "目标磁盘剩余空间或当前账号的磁盘配额已满（错误码 112）".into(),
+        Some(1314) => "当前系统账号缺少所需特权（错误码 1314）".into(),
+        Some(code) => {
+            let raw = e.to_string();
+            if raw.contains("FormatMessageW") || raw.contains("15105") {
+                format!("系统文件操作失败（错误码 {code}）")
+            } else {
+                format!("{raw}（错误码 {code}）")
+            }
+        }
+        None => e.to_string(),
+    }
+}
+
+pub fn is_process_elevated() -> bool {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        return IsUserAnAdmin() != 0;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// 提取当前登录 Windows 用户名安全目录标识，实现多用户同机独立隔离存储（免管理员权限、互不串改或锁死）
+pub fn current_user_slug() -> String {
+    let raw = std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("USERPROFILE")
+                .ok()
+                .and_then(|p| Path::new(&p).file_name().map(|n| n.to_string_lossy().into_owned()))
+        })
+        .unwrap_or_else(|| "User".into());
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '_' } else { c })
+        .collect::<String>()
+        .trim_matches(['.', ' '])
+        .to_string();
+    if cleaned.is_empty() { "User".into() } else { cleaned }
+}
+
+/// 零残留真实写权限探针：验证当前系统账号在指定已存在目录内是否具备创建子目录权限
+pub fn verify_dir_writable(existing_dir: &Path) -> std::io::Result<()> {
+    static PROBE_SEQ: AtomicUsize = AtomicUsize::new(0);
+    let seq = PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let probe = existing_dir.join(format!(".oc_wprobe_{}_{seq}", std::process::id()));
+    fs::create_dir(&probe)?;
+    let _ = fs::remove_dir(&probe);
+    Ok(())
+}
+
+fn deepest_existing_ancestor(mut p: &Path) -> Option<&Path> {
+    loop {
+        if p.exists() { return Some(p); }
+        p = p.parent()?;
+    }
+}
+
+/// 为当前系统用户解析多账号隔离的专属迁移根目录：
+/// 优先使用 `X:\<base_folder>\<当前用户名>`；若 `X:\<base_folder>` 已被本机其他用户创建且设置了排他 NTFS 权限（导致 OS Error 5），
+/// 自动无感回退至盘符根级 `X:\<base_folder>_<当前用户名>`，使普通标准用户在多用户电脑上也无需管理员权限即可顺畅搬家！
+pub fn resolve_user_isolated_root(mount_point: &str, base_folder: &str) -> (PathBuf, bool, Option<String>) {
+    let user = current_user_slug();
+    let root = PathBuf::from(mount_point);
+    let primary = root.join(base_folder).join(&user);
+    let fallback = root.join(format!("{base_folder}_{user}"));
+
+    // 若用户之前已成功启用 fallback 目录，优先沿用保持一致
+    if fallback.exists() && !primary.exists() && verify_dir_writable(&fallback).is_ok() {
+        return (fallback, true, None);
+    }
+    if let Some(anc) = deepest_existing_ancestor(&primary) {
+        if verify_dir_writable(anc).is_ok() {
+            return (primary, true, None);
+        }
+    }
+    if let Some(anc2) = deepest_existing_ancestor(&fallback) {
+        match verify_dir_writable(anc2) {
+            Ok(()) => return (fallback, true, None),
+            Err(e) => return (primary, false, Some(humanize_io_err(&e))),
+        }
+    }
+    (primary, false, Some("目标盘符路径不存在或不可访问".into()))
+}
+
 /// 通用零锁多核工作窃取并行折叠器（供扫描、极速删除、WPS 并行搬家统一复用）
 pub fn par_fold<T, S, Init, Work, Merge>(items: &[T], init: Init, work: Work, merge: Merge) -> S
 where
@@ -103,7 +219,7 @@ pub fn remove_dir_fast(dir: &Path) -> Result<(), String> {
         }
     }
     if fs::symlink_metadata(dir).is_ok() {
-        fs::remove_dir_all(dir).map_err(|e| format!("清理目录失败 {}: {e}", dir.display()))?;
+        fs::remove_dir_all(dir).map_err(|e| format!("清理目录失败 {}: {}", dir.display(), humanize_io_err(&e)))?;
     }
     Ok(())
 }
@@ -120,10 +236,10 @@ pub fn copy_dir_parallel_verified(
 
     let (mut rel_dirs, mut files, mut total_bytes) = (Vec::new(), Vec::new(), 0u64);
     for res in WalkDir::new(src).follow_links(false).into_iter().filter_entry(|e| !skip_filter(e)) {
-        let e = res.map_err(|err| format!("扫描源目录失败（可能有文件被占用）: {err}"))?;
+        let e = res.map_err(|err| format!("扫描源目录失败（可能有文件被占用或无权限）: {err}"))?;
         let rel = e.path().strip_prefix(src).map_err(|err| err.to_string())?;
         if rel.as_os_str().is_empty() { continue; }
-        let meta = e.metadata().map_err(|err| format!("读取属性失败 {}: {err}", e.path().display()))?;
+        let meta = e.metadata().map_err(|err| format!("读取属性失败 {}: {}", e.path().display(), humanize_io_err(&err)))?;
         if e.file_type().is_symlink() || is_reparse_or_dehydrated(&meta) {
             return Err("目录内含云盘按需脱机虚拟占位文件或嵌套软链接，已安全中止以防数据丢失。".into());
         }
@@ -135,9 +251,9 @@ pub fn copy_dir_parallel_verified(
         }
     }
 
-    fs::create_dir_all(dst).map_err(|e| format!("创建目标目录失败 {}: {e}", dst.display()))?;
+    fs::create_dir_all(dst).map_err(|e| format!("创建目标目录失败 {}: {}", dst.display(), humanize_io_err(&e)))?;
     for d in &rel_dirs {
-        fs::create_dir_all(dst.join(d)).map_err(|e| format!("创建目标子目录失败: {e}"))?;
+        fs::create_dir_all(dst.join(d)).map_err(|e| format!("创建目标子目录失败 {}: {}", dst.join(d).display(), humanize_io_err(&e)))?;
     }
 
     let failed = AtomicBool::new(false);
@@ -165,10 +281,16 @@ pub fn copy_dir_parallel_verified(
         }
         match fs::copy(src_f, &target) {
             Ok(n) if n == *expected => { acc.0 += 1; acc.1 = acc.1.saturating_add(n); }
-            res => {
+            Ok(n) => {
                 failed.store(true, Ordering::Relaxed);
                 if let Ok(mut g) = first_err.lock() {
-                    g.get_or_insert_with(|| format!("文件被占用或复制校验异常 {}: {:?}", src_f.display(), res.err()));
+                    g.get_or_insert_with(|| format!("文件写入字节数不完整 {} ({n}/{expected})", src_f.display()));
+                }
+            }
+            Err(err) => {
+                failed.store(true, Ordering::Relaxed);
+                if let Ok(mut g) = first_err.lock() {
+                    g.get_or_insert_with(|| format!("复制文件失败 {} → {}: {}", src_f.display(), target.display(), humanize_io_err(&err)));
                 }
             }
         }
@@ -226,15 +348,61 @@ pub fn read_junction_target(path: &Path) -> Option<String> {
         .and_then(|_| fs::read_link(path).ok()).map(|t| t.to_string_lossy().into_owned())
 }
 
+#[cfg(target_os = "windows")]
+fn query_real_fixed_drive_space(mount_str: &str) -> Option<(u64, u64)> {
+    let bytes = mount_str.trim().as_bytes();
+    if bytes.len() < 2 || bytes[1] != b':' || !bytes[0].is_ascii_alphabetic() {
+        return None;
+    }
+    let letter = bytes[0].to_ascii_uppercase() as u16;
+    let root_w: [u16; 4] = [letter, b':' as u16, b'\\' as u16, 0];
+    let dev_w: [u16; 3] = [letter, b':' as u16, 0];
+    unsafe {
+        // DRIVE_FIXED == 3：过滤移动U盘(2)、网络映射盘(4)、光驱(5)、内存盘(6)
+        if GetDriveTypeW(root_w.as_ptr()) != 3 {
+            return None;
+        }
+        let mut buf = [0u16; 512];
+        let n = QueryDosDeviceW(dev_w.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) as usize;
+        if n > 0 {
+            let end = buf[..n].iter().position(|&c| c == 0).unwrap_or(n);
+            let target = String::from_utf16_lossy(&buf[..end]).to_ascii_lowercase();
+            // 过滤 SUBST 虚拟目录映射盘 (\??\) 以及 WPS网盘/Dokan/CBFS 等伪装为本地 NTFS 的云盘虚拟驱动！
+            if target.starts_with(r"\??\")
+                || ["dokan", "cbfs", "wps", "webdav", "lanman", "mup", "clouddisk"]
+                    .iter()
+                    .any(|v| target.contains(v))
+            {
+                return None;
+            }
+        }
+        let (mut caller_avail, mut total, mut total_free) = (0u64, 0u64, 0u64);
+        if GetDiskFreeSpaceExW(root_w.as_ptr(), &mut caller_avail, &mut total, &mut total_free) != 0 {
+            return Some((caller_avail, total));
+        }
+    }
+    None
+}
+
 pub fn list_non_c_ntfs_drives(min_avail_bytes: u64) -> Vec<TargetDriveOption> {
-    let mut out: Vec<TargetDriveOption> = Disks::new_with_refreshed_list().iter()
-        .filter(|d| !d.mount_point().to_string_lossy().to_ascii_uppercase().starts_with("C:")
-            && !d.is_removable() && d.available_space() >= min_avail_bytes
-            && d.file_system().to_string_lossy().eq_ignore_ascii_case("NTFS"))
-        .map(|d| TargetDriveOption {
-            mount_point: d.mount_point().to_string_lossy().into_owned(),
-            available_bytes: d.available_space(),
-            total_bytes: d.total_space(),
+    let mut out: Vec<TargetDriveOption> = Disks::new_with_refreshed_list()
+        .iter()
+        .filter_map(|d| {
+            let mp = d.mount_point().to_string_lossy().into_owned();
+            if mp.to_ascii_uppercase().starts_with("C:")
+                || d.is_removable()
+                || !d.file_system().to_string_lossy().eq_ignore_ascii_case("NTFS")
+            {
+                return None;
+            }
+            #[cfg(target_os = "windows")]
+            let (avail, total) = query_real_fixed_drive_space(&mp)?;
+            #[cfg(not(target_os = "windows"))]
+            let (avail, total) = (d.available_space(), d.total_space());
+            if avail < min_avail_bytes {
+                return None;
+            }
+            Some(TargetDriveOption { mount_point: mp, available_bytes: avail, total_bytes: total })
         })
         .collect();
     out.sort_by(|a, b| b.available_bytes.cmp(&a.available_bytes));
@@ -476,6 +644,27 @@ mod tests {
             assert!(!bak_dir.exists());
             assert!(precious.exists(), "生死红线：删除含 Junction 的旧备份目录绝不能触碰目标盘里的真实文件！");
         }
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_multi_user_isolated_root_and_humanized_error() {
+        let tmp = std::env::temp_dir().join(format!("oc_mu_ut_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let slug = current_user_slug();
+        assert!(!slug.is_empty());
+        let (target, writable, reason) = resolve_user_isolated_root(&tmp.to_string_lossy(), "资料备份");
+        assert!(writable, "临时目录写探针应可写: {reason:?}");
+        assert!(target.ends_with(&slug));
+        // 验证零残留：探针不应在磁盘遗留任何空文件夹
+        assert!(!tmp.join("资料备份").exists());
+
+        let err5 = std::io::Error::from_raw_os_error(5);
+        let msg5 = humanize_io_err(&err5);
+        assert!(msg5.contains("拒绝访问") && !msg5.contains("FormatMessageW"));
 
         let _ = fs::remove_dir_all(&tmp);
     }

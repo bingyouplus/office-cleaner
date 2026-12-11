@@ -199,7 +199,13 @@ pub struct WpsRelocateResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DriveFitOption {
-    pub mount_point: String, pub target_root: String, pub available_bytes: u64, pub total_bytes: u64, pub can_fit: bool,
+    pub mount_point: String,
+    pub target_root: String,
+    pub available_bytes: u64,
+    pub total_bytes: u64,
+    pub writable: bool,
+    pub block_reason: Option<String>,
+    pub can_fit: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -210,6 +216,8 @@ pub struct UserFolderItem {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserFoldersOverview {
+    pub current_user: String,
+    pub is_elevated: bool,
     pub any_on_c: bool, pub count_on_c: usize, pub total_c_bytes: u64, pub required_bytes: u64,
     pub self_in_source: bool, pub onedrive_folders: Vec<String>, pub active_apps: Vec<String>,
     pub drives: Vec<DriveFitOption>, pub folders: Vec<UserFolderItem>,

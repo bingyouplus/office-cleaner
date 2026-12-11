@@ -3,8 +3,9 @@ use crate::models::{
     UserFoldersOverview, UserFoldersRelocateResult,
 };
 use crate::system::{
-    clean_exe_path, copy_dir_parallel_verified, get_running_process_names,
-    is_reparse_or_dehydrated, list_non_c_ntfs_drives, par_fold, read_junction_target, remove_dir_fast,
+    clean_exe_path, copy_dir_parallel_verified, current_user_slug, get_running_process_names,
+    humanize_io_err, is_process_elevated, is_reparse_or_dehydrated, list_non_c_ntfs_drives,
+    par_fold, read_junction_target, remove_dir_fast, resolve_user_isolated_root, verify_dir_writable,
 };
 use chrono::Local;
 use std::fs;
@@ -147,15 +148,33 @@ pub fn inspect_user_folders() -> UserFoldersOverview {
     let required_bytes = total_c_bytes.saturating_add(512 * 1024 * 1024);
 
     let mut drives: Vec<DriveFitOption> = list_non_c_ntfs_drives(0).into_iter().map(|d| {
-        let target_root = PathBuf::from(&d.mount_point).join("资料备份").to_string_lossy().into_owned();
-        DriveFitOption { mount_point: d.mount_point, target_root, available_bytes: d.available_bytes, total_bytes: d.total_bytes, can_fit: d.available_bytes >= required_bytes }
+        let (target_buf, writable, probe_err) = resolve_user_isolated_root(&d.mount_point, "资料备份");
+        let target_root = target_buf.to_string_lossy().into_owned();
+        let space_ok = d.available_bytes >= required_bytes;
+        let can_fit = writable && space_ok;
+        let block_reason = if !writable {
+            probe_err
+        } else if !space_ok {
+            Some("可用空间或当前用户磁盘配额不足".into())
+        } else {
+            None
+        };
+        DriveFitOption {
+            mount_point: d.mount_point, target_root, available_bytes: d.available_bytes,
+            total_bytes: d.total_bytes, writable, block_reason, can_fit,
+        }
     }).collect();
-    drives.sort_by(|a, b| b.can_fit.cmp(&a.can_fit).then_with(|| b.available_bytes.cmp(&a.available_bytes)));
+    drives.sort_by(|a, b| b.can_fit.cmp(&a.can_fit).then_with(|| b.writable.cmp(&a.writable)).then_with(|| b.available_bytes.cmp(&a.available_bytes)));
 
     let self_in_source = !exe_norm.is_empty() && items.iter().filter(|i| i.on_c_drive).any(|i| exe_norm.starts_with(&format!("{}\\", i.current_path.trim_end_matches(['\\', '/']).to_ascii_lowercase())));
     let onedrive_folders = items.iter().filter(|i| i.on_c_drive && (i.onedrive_managed || i.has_cloud_stubs)).map(|i| i.name.clone()).collect();
 
-    UserFoldersOverview { any_on_c: count_on_c > 0, count_on_c, total_c_bytes, required_bytes, self_in_source, onedrive_folders, active_apps, drives, folders: items }
+    UserFoldersOverview {
+        current_user: current_user_slug(),
+        is_elevated: is_process_elevated(),
+        any_on_c: count_on_c > 0, count_on_c, total_c_bytes, required_bytes,
+        self_in_source, onedrive_folders, active_apps, drives, folders: items,
+    }
 }
 
 pub fn relocate_all_user_folders(target_drive: &str) -> Result<UserFoldersRelocateResult, String> {
@@ -166,11 +185,39 @@ pub fn relocate_all_user_folders(target_drive: &str) -> Result<UserFoldersReloca
     if !st.onedrive_folders.is_empty() { return Err(format!("检测到「{}」正被 OneDrive 接管备份，请先在 OneDrive 设置关闭备份后再迁！", st.onedrive_folders.join("、"))); }
     if !st.active_apps.is_empty() { return Err(format!("请先保存并关闭正在运行的关联程序：{}", st.active_apps.join("、"))); }
 
-    let chosen = st.drives.iter().find(|d| d.mount_point.eq_ignore_ascii_case(target_drive.trim())).ok_or("目标盘符不可用")?;
-    if !chosen.can_fit { return Err("所选盘符剩余空间不足以存放待迁资料".into()); }
+    let chosen = st.drives.iter().find(|d| d.mount_point.eq_ignore_ascii_case(target_drive.trim())).ok_or("目标盘符不可用（若为云盘或虚拟映射盘已自动拦截）")?;
+    if !chosen.writable {
+        return Err(format!(
+            "当前系统账号「{}」对目标盘 {} 无写入权限（{}）。多用户系统下个人资料搬家无需管理员权限，但若该盘符被管理员限制了普通用户写入，请更换其他本地盘符或由管理员放开该盘写入权限。",
+            st.current_user, chosen.mount_point, chosen.block_reason.as_deref().unwrap_or("拒绝访问")
+        ));
+    }
+    if !chosen.can_fit { return Err("所选盘符剩余可用空间（或当前账号磁盘配额）不足以存放待迁资料".into()); }
 
-    let backup_root = PathBuf::from(&chosen.mount_point).join("资料备份");
-    fs::create_dir_all(&backup_root).map_err(|e| format!("创建资料备份目录失败: {e}"))?;
+    let backup_root = PathBuf::from(&chosen.target_root);
+    fs::create_dir_all(&backup_root).map_err(|e| format!("创建用户专属备份目录 {} 失败：{}", backup_root.display(), humanize_io_err(&e)))?;
+
+    // 前置全量原子预检：在搬动第 1 个文件之前，预先一次性校验并创建全部待迁子目录，杜绝迁移一半因权限或配额中止！
+    let mut pending = Vec::new();
+    let mut newly_created = Vec::new();
+    for kind in KnownKind::ALL {
+        let (_, cn, _) = kind.info();
+        let src = resolve_folder_path(kind);
+        if let Some(jt) = read_junction_target(&src) {
+            if !is_on_c(&jt) { let _ = set_known_folder(kind, Path::new(&jt)); continue; }
+        } else if !is_on_c(&src.to_string_lossy()) {
+            continue;
+        }
+        let dst = backup_root.join(cn);
+        let existed = dst.exists();
+        if let Err(e) = fs::create_dir_all(&dst).and_then(|_| verify_dir_writable(&dst)) {
+            for created in newly_created.into_iter().rev() { let _ = fs::remove_dir(&created); }
+            return Err(format!("预检目标目录 {} 失败（未改动任何 C 盘原文件）：{}", dst.display(), humanize_io_err(&e)));
+        }
+        if !existed { newly_created.push(dst.clone()); }
+        pending.push((kind, src, dst, existed));
+    }
+
     let (mut total_freed, mut total_files, mut migrated_names, mut details) = (0u64, 0usize, Vec::new(), Vec::new());
 
     let flush_done = |details: &[RuleCleanDetail], migrated: &[String], freed: u64, files: usize, err_msg: String| -> String {
@@ -188,18 +235,8 @@ pub fn relocate_all_user_folders(target_drive: &str) -> Result<UserFoldersReloca
         }
     };
 
-    for kind in KnownKind::ALL {
+    for (kind, src, dst, existed) in pending {
         let (key, cn, _) = kind.info();
-        let src = resolve_folder_path(kind);
-        if let Some(jt) = read_junction_target(&src) {
-            if !is_on_c(&jt) { let _ = set_known_folder(kind, Path::new(&jt)); continue; }
-        } else if !is_on_c(&src.to_string_lossy()) { continue; }
-
-        let dst = backup_root.join(cn);
-        let existed = dst.exists();
-        if let Err(e) = fs::create_dir_all(&dst) {
-            return Err(flush_done(&details, &migrated_names, total_freed, total_files, format!("创建 {} 失败: {e}", dst.display())));
-        }
         if !src.exists() {
             if let Err(e) = set_known_folder(kind, &dst) {
                 return Err(flush_done(&details, &migrated_names, total_freed, total_files, e));
@@ -220,7 +257,7 @@ pub fn relocate_all_user_folders(target_drive: &str) -> Result<UserFoldersReloca
         if bak.exists() { let _ = remove_dir_fast(&bak); }
         if let Err(e) = fs::rename(&src, &bak) {
             if !existed { let _ = remove_dir_fast(&dst); }
-            return Err(flush_done(&details, &migrated_names, total_freed, total_files, format!("「{cn}」仍有文件被占用无法切换（{e}），请关闭打开的文件夹窗口后重试；原数据完好。")));
+            return Err(flush_done(&details, &migrated_names, total_freed, total_files, format!("「{cn}」仍有文件被占用无法切换（{}），请关闭打开的文件夹窗口后重试；原数据完好。", humanize_io_err(&e))));
         }
 
         #[cfg(target_os = "windows")]
@@ -230,7 +267,7 @@ pub fn relocate_all_user_folders(target_drive: &str) -> Result<UserFoldersReloca
         if let Err(e) = j_res {
             let _ = fs::remove_dir(&src); let _ = fs::rename(&bak, &src);
             if !existed { let _ = remove_dir_fast(&dst); }
-            return Err(flush_done(&details, &migrated_names, total_freed, total_files, format!("建立「{cn}」目录联接失败，已无损回滚: {e}")));
+            return Err(flush_done(&details, &migrated_names, total_freed, total_files, format!("建立「{cn}」目录联接失败，已无损回滚: {}", humanize_io_err(&e))));
         }
 
         if let Err(e) = set_known_folder(kind, &dst) {

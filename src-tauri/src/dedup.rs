@@ -5,7 +5,7 @@ use crate::models::{
 };
 use crate::scheduler::query_dedup_task_exists;
 use crate::system::{
-    enter_background_io_mode, is_excluded, is_reparse_or_dehydrated, par_fold, parse_excluded,
+    current_user_slug, enter_background_io_mode, is_excluded, is_reparse_or_dehydrated, par_fold, parse_excluded,
 };
 use chrono::{Local, Timelike};
 use serde::{Deserialize, Serialize};
@@ -175,11 +175,46 @@ pub fn copy_suffix_rank(path: &str) -> u8 {
 pub fn classify_group_category(path: &str) -> &'static str {
     let ext = Path::new(file_name_of(path)).extension().and_then(|e| e.to_str()).unwrap_or("");
     let any = |list: &[&str]| list.iter().any(|x| ext.eq_ignore_ascii_case(x));
-    if any(CAD_DRAWING_EXTS) || any(CAD_CONFIG_EXTS) { "cad" }
-    else if any(&["zip", "7z", "rar", "exe", "msi", "iso", "cab", "tar", "gz", "bz2", "xz"]) { "archive" }
-    else if any(&["mp4", "mov", "mkv", "avi", "wmv", "flv", "webm", "jpg", "jpeg", "png", "bmp", "tif", "tiff", "psd", "gif", "heic", "mp3", "wav", "m4a"]) { "media" }
-    else if any(&["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "wps", "et", "dps", "txt", "csv", "md", "rtf"]) { "doc" }
-    else { "other" }
+    if any(CAD_DRAWING_EXTS)
+        || any(CAD_CONFIG_EXTS)
+        || any(&["rte", "nwd", "nwc", "nwf", "ifc", "3dm", "step", "stp", "iges", "igs", "stl", "obj", "fbx", "max", "prt", "sldprt", "sldasm", "slddrw"])
+    {
+        "cad"
+    } else if any(&[
+        "doc", "docx", "docm", "dot", "dotx", "wps", "wpt",
+        "xls", "xlsx", "xlsm", "xlsb", "xlt", "xltx", "et", "ett", "csv",
+        "ppt", "pptx", "pptm", "pps", "ppsx", "pot", "potx", "dps", "dpt",
+        "rtf", "odt", "ods", "odp", "vsd", "vsdx", "mpp", "one", "xmind", "mmap",
+    ]) {
+        "office"
+    } else if any(&[
+        "pdf", "ofd", "caj", "epub", "mobi", "chm", "txt", "md", "log",
+        "xml", "json", "yaml", "yml", "ini", "html", "htm", "mht", "mhtml",
+    ]) {
+        "pdf_doc"
+    } else if any(&[
+        "jpg", "jpeg", "png", "gif", "bmp", "webp", "heic", "heif", "avif", "ico", "jfif",
+        "tif", "tiff", "psd", "psb", "ai", "eps", "svg", "cdr", "indd",
+        "raw", "cr2", "cr3", "nef", "arw", "dng", "tga", "exr",
+    ]) {
+        "image"
+    } else if any(&[
+        "mp4", "mov", "mkv", "avi", "wmv", "flv", "webm", "m4v", "mpg", "mpeg",
+        "3gp", "ts", "mts", "m2ts", "rm", "rmvb", "vob", "ogv", "asf", "f4v", "swf",
+    ]) {
+        "video"
+    } else if any(&[
+        "mp3", "wav", "flac", "aac", "m4a", "ogg", "wma", "ape", "opus", "amr", "aiff", "mid", "midi", "pcm",
+    ]) {
+        "audio"
+    } else if any(&[
+        "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst", "cab",
+        "iso", "dmg", "img", "wim", "gho", "exe", "msi", "msix", "appx", "apk", "bat", "cmd",
+    ]) {
+        "archive"
+    } else {
+        "other"
+    }
 }
 
 fn parent_norm(path: &str) -> String {
@@ -532,14 +567,21 @@ pub fn get_dedup_overview() -> DedupOverview {
         ("系统「桌面」目录", format!("{up}\\Desktop")),
     ].into_iter().filter(|(_, p)| Path::new(p).exists()).map(|(l, p)| DedupPresetDir { label: l.into(), path: p }).collect();
 
+    let user = current_user_slug();
     for d in Disks::new_with_refreshed_list().iter() {
-        let bk = d.mount_point().join("资料备份");
-        if bk.exists() {
-            presets.push(DedupPresetDir { label: format!("{} 资料备份总目录", d.mount_point().to_string_lossy()), path: bk.to_string_lossy().into_owned() });
-            for (sub, lbl) in [("下载", "资料备份\\下载"), ("文档\\WeChat Files", "资料备份\\微信文件"), ("文档\\WXWork", "资料备份\\企微文件")] {
-                let sp = bk.join(sub);
-                if sp.exists() {
-                    presets.push(DedupPresetDir { label: format!("{} {lbl}", d.mount_point().to_string_lossy()), path: sp.to_string_lossy().into_owned() });
+        let mp = d.mount_point();
+        for (bk, tag) in [
+            (mp.join("资料备份").join(&user), format!("资料备份\\{user}")),
+            (mp.join(format!("资料备份_{user}")), format!("资料备份_{user}")),
+            (mp.join("资料备份"), "资料备份".to_string()),
+        ] {
+            if bk.exists() {
+                presets.push(DedupPresetDir { label: format!("{} {tag}总目录", mp.to_string_lossy()), path: bk.to_string_lossy().into_owned() });
+                for (sub, lbl) in [("下载", "下载"), ("文档\\WeChat Files", "微信文件"), ("文档\\WXWork", "企微文件")] {
+                    let sp = bk.join(sub);
+                    if sp.exists() {
+                        presets.push(DedupPresetDir { label: format!("{} {tag}\\{lbl}", mp.to_string_lossy()), path: sp.to_string_lossy().into_owned() });
+                    }
                 }
             }
         }
@@ -581,6 +623,18 @@ mod tests {
         assert!(has_numbered_copy_suffix("桥梁总图(1)"));
         assert!(has_numbered_copy_suffix("可研报告（12）"));
         assert!(!has_numbered_copy_suffix("桥梁总图(正式施工版)"));
+        for (f, cat) in [
+            ("预算汇总表.xlsx", "office"), ("汇报材料.pptx", "office"), ("会议纪要.docx", "office"), ("公文草稿.wps", "office"),
+            ("审图意见.pdf", "pdf_doc"), ("电子发票.ofd", "pdf_doc"), ("说明.txt", "pdf_doc"),
+            ("现场航拍.JPG", "image"), ("效果图.psd", "image"), ("手机照片.heic", "image"),
+            ("无人机巡检.mp4", "video"), ("会议录屏.mkv", "video"), ("动画演示.mov", "video"),
+            ("现场录音.m4a", "audio"), ("配音.mp3", "audio"),
+            ("总平面图.dwg", "cad"), ("三维模型.rvt", "cad"),
+            ("投标资料包.7z", "archive"), ("驱动安装.exe", "archive"),
+            ("未知数据.bin", "other"),
+        ] {
+            assert_eq!(classify_group_category(f), cat, "分类断言失败: {f}");
+        }
     }
 
     #[test]
@@ -668,7 +722,7 @@ mod tests {
             let skip_cad_cfg = DedupConfig { skip_cad_drawings: true, ..j_cfg };
             let rep_skip = run_dedup_scan_with_exclusions(&skip_cad_cfg, &[], false, "manual").unwrap();
             assert_eq!(rep_skip.groups.len(), 1);
-            assert_eq!(rep_skip.groups[0].category, "doc");
+            assert_eq!(rep_skip.groups[0].category, "pdf_doc");
 
             let _ = junction::delete(&junc_root);
             let _ = fs::remove_dir(&junc_root);

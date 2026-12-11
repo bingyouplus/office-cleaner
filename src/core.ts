@@ -3,7 +3,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 export type RiskLevel = "safe" | "caution" | "deep";
 export type RuleCategory = "cad" | "wps" | "office" | "comm_browser" | "system";
 export type ScheduleFrequency = "daily" | "weekly" | "monthly";
-export type DedupCat = "all" | "archive" | "media" | "doc" | "cad" | "other";
+export type DedupTypeKey = "office" | "pdf_doc" | "image" | "video" | "audio" | "cad" | "archive" | "other";
 
 export interface CleanRule {
   id: string; name: string; category: RuleCategory; description: string; risk: RiskLevel;
@@ -90,13 +90,15 @@ export interface WpsRelocateResult {
   movedFiles: number; durationMs: number; overview: WpsRelocationOverview;
 }
 export interface DriveFitOption {
-  mountPoint: string; targetRoot: string; availableBytes: number; totalBytes: number; canFit: boolean;
+  mountPoint: string; targetRoot: string; availableBytes: number; totalBytes: number;
+  writable: boolean; blockReason: string | null; canFit: boolean;
 }
 export interface UserFolderItem {
   id: string; name: string; currentPath: string; onCDrive: boolean;
   sizeBytes: number; fileCount: number; onedriveManaged: boolean; hasCloudStubs: boolean;
 }
 export interface UserFoldersOverview {
+  currentUser: string; isElevated: boolean;
   anyOnC: boolean; countOnC: number; totalCBytes: number; requiredBytes: number;
   selfInSource: boolean; onedriveFolders: string[]; activeApps: string[];
   drives: DriveFitOption[]; folders: UserFolderItem[];
@@ -181,14 +183,85 @@ export const RISKS: Record<RiskLevel, { label: string; cls: string; hint: string
 };
 
 export const WEEKDAYS = [[1, "每周一"], [2, "每周二"], [3, "每周三"], [4, "每周四"], [5, "每周五（推荐）"], [6, "每周六"], [7, "每周日"]] as const;
-export const DEDUP_CATS: readonly [DedupCat, string][] = [
-  ["all", "全部类型"],
-  ["doc", "办公文档与PDF"],
-  ["archive", "安装包与压缩包"],
-  ["media", "视频与图片"],
-  ["cad", "CAD图纸(谨慎)"],
-  ["other", "其他"],
+
+export interface DedupTypeSpec {
+  key: DedupTypeKey;
+  label: string;
+  extsHint: string;
+  exts: readonly string[];
+}
+
+export const DEDUP_FILE_TYPES: readonly DedupTypeSpec[] = [
+  {
+    key: "office",
+    label: "Office 办公文档",
+    extsHint: "Word / Excel / PPT / WPS 文字表格演示 / CSV / Visio / 思维导图 (.doc, .docx, .xls, .xlsx, .ppt, .pptx, .wps, .et, .dps, .csv, .rtf, .vsdx, .xmind 等)",
+    exts: ["doc", "docx", "docm", "dot", "dotx", "wps", "wpt", "xls", "xlsx", "xlsm", "xlsb", "xlt", "xltx", "et", "ett", "csv", "ppt", "pptx", "pptm", "pps", "ppsx", "pot", "potx", "dps", "dpt", "rtf", "odt", "ods", "odp", "vsd", "vsdx", "mpp", "one", "xmind", "mmap"],
+  },
+  {
+    key: "pdf_doc",
+    label: "PDF / 版式与文本",
+    extsHint: "PDF / 电子发票公文 OFD / CAJ / 电子书 / 纯文本 (.pdf, .ofd, .caj, .epub, .txt, .md, .xml, .json, .html 等)",
+    exts: ["pdf", "ofd", "caj", "epub", "mobi", "chm", "txt", "md", "log", "xml", "json", "yaml", "yml", "ini", "html", "htm", "mht", "mhtml"],
+  },
+  {
+    key: "image",
+    label: "图片与设计素材",
+    extsHint: "照片 / 截图 / 高清扫描 / PS与矢量图 / 相机RAW (.jpg, .jpeg, .png, .gif, .bmp, .webp, .heic, .tif, .psd, .ai, .svg, .cdr, .raw 等)",
+    exts: ["jpg", "jpeg", "png", "gif", "bmp", "webp", "heic", "heif", "avif", "ico", "jfif", "tif", "tiff", "psd", "psb", "ai", "eps", "svg", "cdr", "indd", "raw", "cr2", "cr3", "nef", "arw", "dng", "tga", "exr"],
+  },
+  {
+    key: "video",
+    label: "视频与动画",
+    extsHint: "现场录像 / 会议录屏 / 无人机视频 (.mp4, .mov, .mkv, .avi, .wmv, .flv, .webm, .m4v, .mpg, .ts, .mts, .rmvb 等)",
+    exts: ["mp4", "mov", "mkv", "avi", "wmv", "flv", "webm", "m4v", "mpg", "mpeg", "3gp", "ts", "mts", "m2ts", "rm", "rmvb", "vob", "ogv", "asf", "f4v", "swf"],
+  },
+  {
+    key: "audio",
+    label: "音频与录音",
+    extsHint: "会议录音 / 语音素材 (.mp3, .wav, .m4a, .flac, .aac, .ogg, .wma, .amr, .opus, .ape 等)",
+    exts: ["mp3", "wav", "flac", "aac", "m4a", "ogg", "wma", "ape", "opus", "amr", "aiff", "mid", "midi", "pcm"],
+  },
+  {
+    key: "cad",
+    label: "CAD / BIM 工程图纸",
+    extsHint: "AutoCAD / Revit / 天正 / SketchUp / 三维模型 (.dwg, .dxf, .dwt, .rvt, .rfa, .nwd, .ifc, .skp, .step, .stl, .ctb 等)",
+    exts: ["dwg", "dxf", "dwt", "dws", "dgn", "rvt", "rfa", "rte", "nwd", "nwc", "nwf", "ifc", "skp", "3dm", "step", "stp", "iges", "igs", "stl", "obj", "fbx", "max", "prt", "sldprt", "sldasm", "slddrw", "ctb", "stb", "pc3", "pmp", "shx", "vlx", "lsp", "fas", "arx", "lin", "pat"],
+  },
+  {
+    key: "archive",
+    label: "压缩包与安装包",
+    extsHint: "归档压缩包 / 镜像 / 安装程序 (.zip, .rar, .7z, .tar, .gz, .iso, .cab, .exe, .msi 等)",
+    exts: ["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst", "cab", "iso", "dmg", "img", "wim", "gho", "exe", "msi", "msix", "appx", "apk", "bat", "cmd"],
+  },
+  {
+    key: "other",
+    label: "其他格式",
+    extsHint: "未归入以上 7 大常规类别的其他扩展名文件",
+    exts: [],
+  },
 ];
+
+const EXT_TO_TYPE: Map<string, DedupTypeKey> = (() => {
+  const m = new Map<string, DedupTypeKey>();
+  for (const spec of DEDUP_FILE_TYPES) {
+    for (const e of spec.exts) m.set(e, spec.key);
+  }
+  return m;
+})();
+
+export function resolveDedupGroupType(g: DupGroup): DedupTypeKey {
+  for (const f of g.files) {
+    const name = f.name || f.path.split(/[\\/]/).pop() || "";
+    const dot = name.lastIndexOf(".");
+    if (dot > 0 && dot < name.length - 1) {
+      const hit = EXT_TO_TYPE.get(name.slice(dot + 1).toLowerCase());
+      if (hit) return hit;
+    }
+  }
+  if (DEDUP_FILE_TYPES.some((t) => t.key === g.category)) return g.category as DedupTypeKey;
+  return "other";
+}
 export const TRIGGER_LABELS: Record<string, string> = {
   scheduled: "定期自动清理",
   profile_relocate: "个人资料整体迁移",
