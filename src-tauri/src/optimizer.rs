@@ -308,10 +308,10 @@ pub fn classify_startup_item(raw_key: &str, command: &str) -> (String, &'static 
     if has(&["flexnet", "fnplicensing", "lmgrd", "sentinel", "hasp", "wibu", "codemeter", "sense4", "rockey"]) {
         return (format!("工程软件加密狗/授权守护 ({raw_key})"), "protected", "专业设计软件软硬件加密锁服务，已强制锁定保护");
     }
-    if has(&["autodesk", "acad", "adsk", "adappmgr", "genuine", "revit", "zwcad", "gcad", "tarch", "pkpm", "yjk", "cass", "glodon", "bentley"]) {
+    if has(&["autodesk", "acad", "adsk", "adappmgr", "genuine", "revit", "zwcad", "gcad", "tarch", "pkpm", "\\yjk", "yjk.", "\\cass", "cass.", "glodon", "bentley"]) {
         return (format!("CAD / BIM 工程设计组件 ({raw_key})"), "protected", "工程制图与建模软件关联组件，已启用白名单保护");
     }
-    if has(&["securityhealth", "windowsdefender", "msascui", "sangfor", "qianxin", "tianqing", "360tray", "360sd", "hlstray", "huorong", "edr", "ipguard", "ip-guard", "lvdi", "ping32", "esets"]) {
+    if has(&["securityhealth", "windowsdefender", "msascui", "sangfor", "qianxin", "tianqing", "360tray", "360sd", "hlstray", "huorong", "edragent", "edrclient", "edrtray", "ipguard", "ip-guard", "lvdi", "ping32", "esets"]) {
         return (format!("终端安全防护 / 准入客户端 ({raw_key})"), "protected", "单位安全准入或防病毒组件，已锁定保护防断网或合规告警");
     }
     if has(&["igfx", "nvbackend", "nvidia", "radeon", "amddvr", "realtek", "rthdvcpl", "wavesmaxx", "synaptics", "etdctrl", "ctfmon"]) {
