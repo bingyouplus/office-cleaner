@@ -198,7 +198,14 @@ pub fn inspect_file_locks(target_path: &str) -> Result<FileLockReport, String> {
         });
     }
 
-    let mut probe_paths = vec![p.clone()];
+    let canon_root = fs::canonicalize(&p)
+        .map(|c| PathBuf::from(c.to_string_lossy().trim_start_matches(r"\\?\")))
+        .unwrap_or_else(|_| p.clone());
+
+    let mut probe_paths = vec![canon_root.clone()];
+    if canon_root != p {
+        probe_paths.push(p.clone());
+    }
     let mut lock_hints = Vec::new();
     let check_hint = |fp: &Path, hints: &mut Vec<String>| {
         if hints.len() >= 10 { return; }
@@ -209,16 +216,16 @@ pub fn inspect_file_locks(target_path: &str) -> Result<FileLockReport, String> {
         }
     };
 
-    if p.is_dir() {
-        for entry in WalkDir::new(&p).max_depth(4).follow_links(false).into_iter().flatten() {
+    if canon_root.is_dir() {
+        for entry in WalkDir::new(&canon_root).max_depth(4).follow_links(false).into_iter().flatten() {
             if entry.file_type().is_file() {
                 check_hint(entry.path(), &mut lock_hints);
-                if probe_paths.len() < 220 {
+                if probe_paths.len() < 500 {
                     probe_paths.push(entry.into_path());
                 }
             }
         }
-    } else if let Some(par) = p.parent() {
+    } else if let Some(par) = canon_root.parent() {
         if let Ok(rd) = fs::read_dir(par) {
             for e in rd.flatten() {
                 check_hint(&e.path(), &mut lock_hints);
@@ -1433,30 +1440,34 @@ mod tests {
             let _ = fs::remove_dir_all(&lock_dir);
             fs::create_dir_all(&lock_dir).unwrap();
             let locked_dwg = lock_dir.join("总平面施工图.dwg");
+            let ready_flag = lock_dir.join("lock.ready");
             fs::write(&locked_dwg, b"CAD_DRAWING_DATA_V1").unwrap();
 
-            let ps_script = format!(
-                "$f = [System.IO.File]::Open('{}', 'Open', 'ReadWrite', 'None'); Start-Sleep -Seconds 25",
-                locked_dwg.display()
-            );
             let mut child = std::process::Command::new("powershell.exe")
-                .args(["-NoProfile", "-NonInteractive", "-Command", &ps_script])
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "$f = [System.IO.File]::Open($env:OC_LOCK_FILE, 'Open', 'ReadWrite', 'None'); [System.IO.File]::WriteAllText($env:OC_READY_FILE, '1'); Start-Sleep -Seconds 30",
+                ])
+                .env("OC_LOCK_FILE", &locked_dwg)
+                .env("OC_READY_FILE", &ready_flag)
                 .creation_flags(0x0800_0000)
                 .spawn()
                 .expect("启动模拟占用子进程失败");
             let child_pid = child.id();
 
-            // 等待子进程真正锁死文件句柄（确认此时重命名因 OS Error 32 失败）
-            let renamed_dwg = lock_dir.join("总平面施工图_已归档.dwg");
-            let mut locked_confirmed = false;
-            for _ in 0..30 {
-                std::thread::sleep(Duration::from_millis(150));
-                if fs::rename(&locked_dwg, &renamed_dwg).is_err() {
-                    locked_confirmed = true;
-                    break;
-                }
+            for _ in 0..50 {
+                if ready_flag.exists() { break; }
+                std::thread::sleep(Duration::from_millis(120));
             }
-            assert!(locked_confirmed, "模拟子进程应成功独占锁定文件阻止重命名");
+            assert!(ready_flag.exists(), "模拟子进程应在时限内完成中文文件名独占加锁");
+            let _ = fs::remove_file(&ready_flag);
+
+            // 确认此时重命名确实因 OS Error 32 (ERROR_SHARING_VIOLATION) 失败
+            let renamed_dwg = lock_dir.join("总平面施工图_已归档.dwg");
+            let ren_err = fs::rename(&locked_dwg, &renamed_dwg).expect_err("独占加锁期间重命名必须失败");
+            assert_eq!(ren_err.raw_os_error(), Some(32));
 
             // 传入【父文件夹】路径检测：验证目录穿透 + rstrtmgr.dll 精准揪出该独立子进程 PID！
             let lock_rep = inspect_file_locks(&lock_dir.to_string_lossy()).unwrap();
