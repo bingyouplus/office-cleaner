@@ -124,6 +124,10 @@ pub(crate) mod win_reg {
             h_key: HKEY, dw_index: u32, lp_value_name: *mut u16, lpcch_value_name: *mut u32,
             lp_reserved: *const u32, lp_type: *mut u32, lp_data: *mut u8, lpcb_data: *mut u32,
         ) -> i32;
+        fn RegEnumKeyExW(
+            h_key: HKEY, dw_index: u32, lp_name: *mut u16, lpcch_name: *mut u32,
+            lp_reserved: *const u32, lp_class: *mut u16, lpcch_class: *mut u32, lpft_last_write: *mut c_void,
+        ) -> i32;
         fn RegQueryValueExW(
             h_key: HKEY, lp_value_name: *const u16, lp_reserved: *const u32,
             lp_type: *mut u32, lp_data: *mut u8, lpcb_data: *mut u32,
@@ -281,12 +285,45 @@ pub(crate) mod win_reg {
             }
         }
     }
+
+    pub fn enum_subkeys(hive: HiveKind, subkey: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let sub_w = to_wide(subkey);
+        let mut hk: HKEY = 0;
+        unsafe {
+            if RegOpenKeyExW(hive_handle(hive), sub_w.as_ptr(), 0, KEY_READ, &mut hk) != 0 {
+                return out;
+            }
+            let mut idx = 0u32;
+            loop {
+                let mut name_buf = vec![0u16; 512];
+                let mut name_len = name_buf.len() as u32;
+                let rc = RegEnumKeyExW(
+                    hk, idx, name_buf.as_mut_ptr(), &mut name_len,
+                    std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(),
+                );
+                if rc == ERROR_NO_MORE_ITEMS {
+                    break;
+                }
+                idx += 1;
+                if rc == 0 && name_len > 0 {
+                    let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+                    if !name.trim().is_empty() {
+                        out.push(name);
+                    }
+                }
+            }
+            let _ = RegCloseKey(hk);
+        }
+        out
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
 pub(crate) mod win_reg {
     use super::{HiveKind, SavedRegVal};
     pub fn enum_string_values(_hive: HiveKind, _subkey: &str) -> Vec<(String, String)> { Vec::new() }
+    pub fn enum_subkeys(_hive: HiveKind, _subkey: &str) -> Vec<String> { Vec::new() }
     pub fn query_value(_hive: HiveKind, _subkey: &str, _name: &str) -> SavedRegVal { SavedRegVal::Missing }
     pub fn write_value(_hive: HiveKind, _subkey: &str, _name: &str, _val: &SavedRegVal) -> Result<(), String> {
         Err("仅支持在 Windows 10 / 11 系统执行".into())
@@ -1002,6 +1039,16 @@ mod tests {
         assert_eq!(win_reg::query_value(HiveKind::Hkcu, &sub, "TestSz"), SavedRegVal::Sz("20".into()));
         let pairs = win_reg::enum_string_values(HiveKind::Hkcu, &sub);
         assert!(pairs.iter().any(|(k, v)| k == "TestSz" && v == "20"));
+
+        let child = format!(r"{sub}\ChildHandler");
+        win_reg::write_value(HiveKind::Hkcu, &child, "", &SavedRegVal::Sz("{11111111-2222-3333-4444-555555555555}".into())).unwrap();
+        let sks = win_reg::enum_subkeys(HiveKind::Hkcu, &sub);
+        assert!(sks.iter().any(|s| s == "ChildHandler"));
+        assert_eq!(win_reg::query_value(HiveKind::Hkcu, &child, ""), SavedRegVal::Sz("{11111111-2222-3333-4444-555555555555}".into()));
+        unsafe {
+            let cw = win_reg::to_wide(&child);
+            let _ = win_reg::RegDeleteKeyW(win_reg::hive_handle(HiveKind::Hkcu), cw.as_ptr());
+        }
 
         let bin = encode_startup_approved(false).to_vec();
         win_reg::write_value(HiveKind::Hkcu, &sub, "TestBin", &SavedRegVal::Binary(bin.clone())).unwrap();

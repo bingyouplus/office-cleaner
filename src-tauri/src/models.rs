@@ -276,6 +276,114 @@ pub struct OptimizerActionResult {
     pub overview: OptimizerOverview,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LockingProcessItem {
+    pub pid: u32,
+    pub name: String,
+    pub exe_path: String,
+    pub kind: String,
+    pub reason: String,
+    pub can_kill: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileLockReport {
+    pub target_path: String,
+    pub exists: bool,
+    pub processes: Vec<LockingProcessItem>,
+    pub lock_hint_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppRemnantItem {
+    pub id: String,
+    pub app_name: String,
+    pub path: String,
+    pub old_version: String,
+    pub kept_version: String,
+    pub size_bytes: u64,
+    pub modified_ts: i64,
+    pub requires_admin: bool,
+    pub can_clean: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeavyFolderItem {
+    pub path: String,
+    pub name: String,
+    pub size_bytes: u64,
+    pub file_count: usize,
+    pub tag: String,
+    pub advice: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextMenuItem {
+    pub clsid: String,
+    pub name: String,
+    pub dll_path: String,
+    pub scope_label: String,
+    pub enabled: bool,
+    pub advice: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextMenuOverview {
+    pub items: Vec<ContextMenuItem>,
+    pub recommend_count: usize,
+    pub has_backup: bool,
+    pub backup_updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirstAidResult {
+    pub action_id: String,
+    pub success: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatCleanBucket {
+    pub id: String,
+    pub app_name: String,
+    pub category_title: String,
+    pub path_hint: String,
+    pub size_bytes: u64,
+    pub file_count: usize,
+    pub cleanable: bool,
+    pub default_checked: bool,
+    pub safety_note: String,
+    pub sample_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatStorageOverview {
+    pub detected_roots: Vec<String>,
+    pub min_age_days: u32,
+    pub cleanable_bytes: u64,
+    pub protected_bytes: u64,
+    pub buckets: Vec<ChatCleanBucket>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SimpleCleanResult {
+    pub freed_bytes: u64,
+    pub deleted_count: usize,
+    pub skipped_count: usize,
+    pub message: String,
+}
+
 pub fn resolve_data_dir() -> (PathBuf, bool) {
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
         if dir.join("portable.flag").exists() {

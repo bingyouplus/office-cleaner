@@ -6,6 +6,7 @@ pub mod profile_dirs;
 pub mod rules;
 pub mod scheduler;
 pub mod system;
+pub mod toolkit;
 pub mod wps;
 
 use engine::ScanCache;
@@ -114,6 +115,8 @@ async fn get_storage_advisors() -> Result<Vec<OfficeStorageAdvisorItem>, String>
 fn open_in_explorer(path: String) -> Result<(), String> { require_auth()?; system::reveal_in_explorer(&path) }
 #[tauri::command]
 async fn pick_folders_dialog() -> Result<Vec<String>, String> { bg(system::pick_folders).await }
+#[tauri::command]
+async fn pick_file_dialog() -> Result<Option<String>, String> { bg(system::pick_single_file).await }
 
 #[tauri::command]
 async fn get_wps_relocation() -> Result<WpsRelocationOverview, String> { bg(wps::inspect_wps_relocation).await }
@@ -172,6 +175,55 @@ async fn restore_optimizer_backup() -> Result<OptimizerOverview, String> {
     bg(optimizer::restore_all_from_backup).await?
 }
 
+#[tauri::command]
+async fn inspect_file_locks(target_path: String) -> Result<FileLockReport, String> {
+    bg(move || toolkit::inspect_file_locks(&target_path)).await?
+}
+#[tauri::command]
+async fn unlock_file_processes(target_path: String, pids: Vec<u32>) -> Result<FileLockReport, String> {
+    bg(move || toolkit::unlock_file_processes(&target_path, &pids)).await?
+}
+#[tauri::command]
+async fn scan_app_remnants() -> Result<Vec<AppRemnantItem>, String> {
+    bg(toolkit::scan_app_remnants).await
+}
+#[tauri::command]
+async fn clean_app_remnants(paths: Vec<String>) -> Result<SimpleCleanResult, String> {
+    bg(move || toolkit::clean_app_remnants(&paths)).await?
+}
+#[tauri::command]
+async fn scan_heavy_folders(limit: usize) -> Result<Vec<HeavyFolderItem>, String> {
+    bg(move || toolkit::scan_c_heavy_folders(limit)).await
+}
+#[tauri::command]
+async fn get_context_menus() -> Result<ContextMenuOverview, String> {
+    bg(toolkit::get_context_menu_overview).await
+}
+#[tauri::command]
+async fn set_context_menu_state(clsid: String, enabled: bool) -> Result<ContextMenuOverview, String> {
+    bg(move || toolkit::set_context_menu_enabled(&clsid, enabled)).await?
+}
+#[tauri::command]
+async fn apply_recommended_context_menus() -> Result<ContextMenuOverview, String> {
+    bg(toolkit::apply_recommended_context_menus).await?
+}
+#[tauri::command]
+async fn restore_context_menus() -> Result<ContextMenuOverview, String> {
+    bg(toolkit::restore_context_menus).await?
+}
+#[tauri::command]
+async fn run_first_aid(action_id: String) -> Result<FirstAidResult, String> {
+    bg(move || toolkit::execute_first_aid(&action_id)).await?
+}
+#[tauri::command]
+async fn scan_chat_storage(min_age_days: u32) -> Result<ChatStorageOverview, String> {
+    bg(move || toolkit::scan_chat_storage(min_age_days)).await
+}
+#[tauri::command]
+async fn clean_chat_storage(bucket_ids: Vec<String>, min_age_days: u32) -> Result<SimpleCleanResult, String> {
+    bg(move || toolkit::clean_chat_storage(&bucket_ids, min_age_days)).await?
+}
+
 pub fn run_silent_scheduled_clean() {
     if !system::check_org_permission() { return; }
     engine::run_headless_scheduled_clean();
@@ -195,7 +247,11 @@ pub fn run() {
             relocate_user_folders, get_dedup_state, save_dedup_settings,
             run_dedup_now, delete_dedup_files, get_optimizer_state,
             set_startup_enabled, set_system_tweak, apply_recommended_optimizations,
-            restore_optimizer_backup,
+            restore_optimizer_backup, pick_file_dialog, inspect_file_locks,
+            unlock_file_processes, scan_app_remnants, clean_app_remnants,
+            scan_heavy_folders, get_context_menus, set_context_menu_state,
+            apply_recommended_context_menus, restore_context_menus, run_first_aid,
+            scan_chat_storage, clean_chat_storage,
         ])
         .run(tauri::generate_context!())
         .expect("启动 OfficeClean 失败");

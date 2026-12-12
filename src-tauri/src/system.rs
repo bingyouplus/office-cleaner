@@ -337,6 +337,13 @@ pub fn pick_folders() -> Vec<String> {
         .collect()
 }
 
+pub fn pick_single_file() -> Option<String> {
+    rfd::FileDialog::new()
+        .set_title("选择被占用的文件")
+        .pick_file()
+        .map(|p| p.to_string_lossy().trim_start_matches(r"\\?\").to_string())
+}
+
 pub fn read_junction_target(path: &Path) -> Option<String> {
     #[cfg(target_os = "windows")]
     if junction::exists(path).unwrap_or(false) {

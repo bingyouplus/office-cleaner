@@ -125,6 +125,45 @@ export interface OptimizerOverview {
 export interface OptimizerActionResult {
   disabledStartups: number; appliedTweaks: number; overview: OptimizerOverview;
 }
+export interface LockingProcessItem {
+  pid: number; name: string; exePath: string;
+  kind: "safe_bg" | "active_editor" | "explorer" | "system" | "normal" | string;
+  reason: string; canKill: boolean;
+}
+export interface FileLockReport {
+  targetPath: string; exists: boolean;
+  processes: LockingProcessItem[]; lockHintFiles: string[];
+}
+export interface AppRemnantItem {
+  id: string; appName: string; path: string; oldVersion: string; keptVersion: string;
+  sizeBytes: number; modifiedTs: number; requiresAdmin: boolean; canClean: boolean;
+}
+export interface HeavyFolderItem {
+  path: string; name: string; sizeBytes: number; fileCount: number; tag: string; advice: string;
+}
+export interface ContextMenuItem {
+  clsid: string; name: string; dllPath: string; scopeLabel: string;
+  enabled: boolean; advice: "recommend_disable" | "optional" | "keep" | string; reason: string;
+}
+export interface ContextMenuOverview {
+  items: ContextMenuItem[]; recommendCount: number;
+  hasBackup: boolean; backupUpdatedAt: string | null;
+}
+export interface FirstAidResult {
+  actionId: string; success: boolean; message: string;
+}
+export interface ChatCleanBucket {
+  id: string; appName: string; categoryTitle: string; pathHint: string;
+  sizeBytes: number; fileCount: number; cleanable: boolean; defaultChecked: boolean;
+  safetyNote: string; sampleFiles: string[];
+}
+export interface ChatStorageOverview {
+  detectedRoots: string[]; minAgeDays: number;
+  cleanableBytes: number; protectedBytes: number; buckets: ChatCleanBucket[];
+}
+export interface SimpleCleanResult {
+  freedBytes: number; deletedCount: number; skippedCount: number; message: string;
+}
 
 let onAuthDenied: (() => void) | null = null;
 export const bindAuthGuard = (cb: () => void) => { onAuthDenied = cb; };
@@ -173,6 +212,19 @@ export const api = {
   setSystemTweak: (id: string, optimize: boolean) => call<OptimizerOverview>("set_system_tweak", { id, optimize }),
   applyRecommendedOptimizations: () => call<OptimizerActionResult>("apply_recommended_optimizations"),
   restoreOptimizerBackup: () => call<OptimizerOverview>("restore_optimizer_backup"),
+  pickFileDialog: () => call<string | null>("pick_file_dialog"),
+  inspectFileLocks: (targetPath: string) => call<FileLockReport>("inspect_file_locks", { targetPath }),
+  unlockFileProcesses: (targetPath: string, pids: number[]) => call<FileLockReport>("unlock_file_processes", { targetPath, pids }),
+  scanAppRemnants: () => call<AppRemnantItem[]>("scan_app_remnants"),
+  cleanAppRemnants: (paths: string[]) => call<SimpleCleanResult>("clean_app_remnants", { paths }),
+  scanHeavyFolders: (limit: number) => call<HeavyFolderItem[]>("scan_heavy_folders", { limit }),
+  getContextMenus: () => call<ContextMenuOverview>("get_context_menus"),
+  setContextMenuState: (clsid: string, enabled: boolean) => call<ContextMenuOverview>("set_context_menu_state", { clsid, enabled }),
+  applyRecommendedContextMenus: () => call<ContextMenuOverview>("apply_recommended_context_menus"),
+  restoreContextMenus: () => call<ContextMenuOverview>("restore_context_menus"),
+  runFirstAid: (actionId: string) => call<FirstAidResult>("run_first_aid", { actionId }),
+  scanChatStorage: (minAgeDays: number) => call<ChatStorageOverview>("scan_chat_storage", { minAgeDays }),
+  cleanChatStorage: (bucketIds: string[], minAgeDays: number) => call<SimpleCleanResult>("clean_chat_storage", { bucketIds, minAgeDays }),
 };
 
 export function fmtBytes(b: number): string {
@@ -291,5 +343,7 @@ export const TRIGGER_LABELS: Record<string, string> = {
   wps_relocate: "WPS无损搬迁",
   dedup_clean: "重复文件清理",
   sys_optimize: "开机与系统加速",
+  app_remnant: "旧版软件残骸清理",
+  chat_clean: "微信/企微专项瘦身",
   manual: "手动清理",
 };

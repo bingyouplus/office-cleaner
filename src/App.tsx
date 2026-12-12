@@ -6,13 +6,15 @@ import {
 import {
   api, bindAuthGuard, CATEGORIES, DEDUP_FILE_TYPES, fmtBytes, fmtDate, fmtDateTime,
   resolveDedupGroupType, RISKS, TRIGGER_LABELS, WEEKDAYS,
-  type AppConfig, type CleanReport, type CleanRule, type DedupConfig,
-  type DedupOverview, type DedupReport, type DedupTypeKey, type DiskSpaceInfo, type LargeFileEntry,
+  type AppConfig, type AppRemnantItem, type ChatStorageOverview, type CleanReport, type CleanRule,
+  type ContextMenuOverview, type DedupConfig, type DedupOverview, type DedupReport, type DedupTypeKey,
+  type DiskSpaceInfo, type FileLockReport, type HeavyFolderItem, type LargeFileEntry,
   type OfficeStorageAdvisorItem, type OptimizerOverview, type RuleCategory, type RuleScanResult, type ScanSummary,
   type ScheduleConfig, type ScheduleStatus, type StartupAdvice, type UserFoldersOverview, type WpsRelocationOverview,
 } from "./core";
 
-type Tab = "clean" | "schedule" | "advisor" | "dedup" | "boost" | "history";
+type Tab = "clean" | "schedule" | "advisor" | "dedup" | "boost" | "toolkit" | "history";
+type ToolSubTab = "lock" | "chat_remnant" | "folders" | "menu_aid";
 
 const isUnderExclusions = (path: string, excludedPaths: string[] | undefined): boolean => {
   if (!excludedPaths?.length) return false;
@@ -86,6 +88,19 @@ export const App: React.FC = () => {
   const [optInfo, setOptInfo] = useState<OptimizerOverview | null>(null);
   const [startupFilter, setStartupFilter] = useState<"all" | StartupAdvice>("all");
   const [optMsg, setOptMsg] = useState<string | null>(null);
+
+  const [toolSub, setToolSub] = useState<ToolSubTab>("lock");
+  const [toolMsg, setToolMsg] = useState<string | null>(null);
+  const [lockPath, setLockPath] = useState("");
+  const [lockReport, setLockReport] = useState<FileLockReport | null>(null);
+  const [chatAgeDays, setChatAgeDays] = useState(90);
+  const [chatInfo, setChatInfo] = useState<ChatStorageOverview | null>(null);
+  const [chatSel, setChatSel] = useState<Set<string>>(new Set());
+  const [chatExp, setChatExp] = useState<Set<string>>(new Set());
+  const [remnants, setRemnants] = useState<AppRemnantItem[] | null>(null);
+  const [remnantSel, setRemnantSel] = useState<Set<string>>(new Set());
+  const [heavyFolders, setHeavyFolders] = useState<HeavyFolderItem[] | null>(null);
+  const [cmInfo, setCmInfo] = useState<ContextMenuOverview | null>(null);
   const [dismissed, setDismissed] = useState<{ prof?: boolean; wps?: boolean; dedup?: boolean }>({});
 
   const [advisors, setAdvisors] = useState<OfficeStorageAdvisorItem[]>([]);
@@ -294,11 +309,16 @@ export const App: React.FC = () => {
             ["advisor", ArrowRightLeft, "资料与WPS搬家"],
             ["dedup", Files, "闲时文件查重"],
             ["boost", Zap, "开机与性能优化"],
+            ["toolkit", Wrench, "办公急救与深清"],
             ["history", History, "清理日志与白名单"],
           ] as const).map(([k, Icon, label]) => {
             const boostCount = (optInfo?.recommendDisableCount ?? 0) + (optInfo?.pendingTweaksCount ?? 0);
             return (
-              <button key={k} className={tab === k ? "on" : ""} onClick={() => { setTab(k); if (k === "boost") void refreshOptimizer(); }}>
+              <button key={k} className={tab === k ? "on" : ""} onClick={() => {
+                setTab(k);
+                if (k === "boost") void refreshOptimizer();
+                if (k === "toolkit" && toolSub === "menu_aid" && !cmInfo) void api.getContextMenus().then(setCmInfo).catch(() => {});
+              }}>
                 <Icon size={16} /><span className="nav-lbl">{label}</span>
                 {k === "advisor" && (profInfo?.anyOnC || wpsInfo?.shouldAlert) && <span className="badge b-warn" style={{ marginLeft: "auto" }}>待搬迁</span>}
                 {k === "dedup" && wastedDedupBytes > 0 && <span className="badge b-warn" style={{ marginLeft: "auto" }}>{fmtBytes(wastedDedupBytes)}</span>}
@@ -1218,6 +1238,558 @@ export const App: React.FC = () => {
                 </div>
               ))}
             </section>
+          </>
+        )}
+
+        {tab === "toolkit" && (
+          <>
+            <div className="sub-tabs">
+              {([
+                ["lock", "🔓 文件/U盘占用解锁"],
+                ["chat_remnant", "💬 微信/企微与旧版专清"],
+                ["folders", "📊 C盘大目录空间透视"],
+                ["menu_aid", "🛠️ 右键提速与故障急救"],
+              ] as const).map(([k, lbl]) => (
+                <button
+                  key={k}
+                  className={toolSub === k ? "on" : ""}
+                  onClick={() => {
+                    setToolSub(k);
+                    setToolMsg(null);
+                    if (k === "menu_aid" && !cmInfo) {
+                      void runAct("cmLoad", "读取右键菜单失败", async () => { setCmInfo(await api.getContextMenus()); });
+                    }
+                  }}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+
+            {toolMsg && <div className="banner bn-ok"><CheckCircle2 size={17} /><span>{toolMsg}</span></div>}
+
+            {toolSub === "lock" && (
+              <section className="card col">
+                <div>
+                  <div className="row">
+                    <Lock size={17} color="#2563eb" />
+                    <b style={{ fontSize: 15.5 }}>文件 / 文件夹被占用无法删除或重命名、U 盘弹不出 · 一键定位解锁</b>
+                    <span className="badge b-safe">原生 Restart Manager 内核 · 免提权</span>
+                  </div>
+                  <div className="sub">自动穿透检测锁住文件句柄或占住工作目录的幕后进程；<b>智能区分“安全后台预览进程”与“正在编辑的 CAD/Word/WPS 主程序”</b>，防止强杀丢稿。</div>
+                </div>
+
+                <div className="row">
+                  <button className="btn btn-o" disabled={busy !== ""} onClick={async () => {
+                    try {
+                      const fp = await api.pickFileDialog();
+                      if (fp) {
+                        setLockPath(fp);
+                        await runAct("lockScan", "占用检测失败", async () => { setLockReport(await api.inspectFileLocks(fp)); });
+                      }
+                    } catch (e) { setErr(String(e)); }
+                  }}><Files size={14} /><span>选择被锁文件…</span></button>
+                  <button className="btn btn-o" disabled={busy !== ""} onClick={async () => {
+                    try {
+                      const dirs = await api.pickFoldersDialog();
+                      if (dirs[0]) {
+                        setLockPath(dirs[0]);
+                        await runAct("lockScan", "占用检测失败", async () => { setLockReport(await api.inspectFileLocks(dirs[0])); });
+                      }
+                    } catch (e) { setErr(String(e)); }
+                  }}><FolderOpen size={14} /><span>选择被锁文件夹 / U盘…</span></button>
+                  <input
+                    className="inp"
+                    style={{ flex: 1 }}
+                    placeholder="或粘贴被提示“已在另一程序中打开”的文件、文件夹或 U 盘盘符（如 E:\）"
+                    value={lockPath}
+                    onChange={(e) => setLockPath(e.target.value)}
+                  />
+                  <button
+                    className="btn btn-p"
+                    disabled={busy !== "" || !lockPath.trim()}
+                    onClick={() => void runAct("lockScan", "占用检测失败", async () => {
+                      setToolMsg(null);
+                      setLockReport(await api.inspectFileLocks(lockPath));
+                    })}
+                  >
+                    <Search size={14} className={busy === "lockScan" ? "spin" : ""} />
+                    <span>{busy === "lockScan" ? "正在定位句柄..." : "检测谁在占用"}</span>
+                  </button>
+                </div>
+
+                {lockReport && !lockReport.exists && (
+                  <div className="banner bn-warn"><span>指定的路径不存在，请核对路径或已成功删除/移走：{lockReport.targetPath}</span></div>
+                )}
+
+                {lockReport && lockReport.exists && (
+                  <>
+                    {lockReport.lockHintFiles.length > 0 && (
+                      <div className="banner bn-info" style={{ flexDirection: "column", alignItems: "flex-start", gap: 4 }}>
+                        <b>📌 检测到该目录下存在办公/制图软件打开状态临时锁文件：</b>
+                        {lockReport.lockHintFiles.map((lf) => <div key={lf} className="mono">• {lf}</div>)}
+                      </div>
+                    )}
+
+                    {lockReport.processes.length === 0 ? (
+                      <div className="banner bn-ok">
+                        <CheckCircle2 size={17} />
+                        <span>未检测到任何活跃进程锁住「{lockReport.targetPath}」，现在您可以正常重命名、删除或安全弹出！</span>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="row-sb">
+                          <b>共揪出 {lockReport.processes.length} 个占用进程：</b>
+                          {lockReport.processes.some((p) => p.kind === "safe_bg" && p.canKill) && (
+                            <button
+                              className="btn btn-p btn-s"
+                              disabled={busy !== ""}
+                              onClick={() => void runAct("unlockBg", "释放后台句柄失败", async () => {
+                                const bgPids = lockReport.processes.filter((p) => p.kind === "safe_bg" && p.canKill).map((p) => p.pid);
+                                const rep = await api.unlockFileProcesses(lockReport.targetPath, bgPids);
+                                setLockReport(rep);
+                                setToolMsg(`已一键释放 ${bgPids.length} 个后台预览/云同步占用进程！`);
+                              })}
+                            >
+                              ⚡ 一键释放全部安全后台句柄
+                            </button>
+                          )}
+                        </div>
+                        {lockReport.processes.map((proc) => {
+                          const badge =
+                            proc.kind === "safe_bg" ? { cls: "b-safe", txt: "后台句柄 · 安全释放" }
+                            : proc.kind === "active_editor" ? { cls: "b-deep", txt: "⚠️ 正在编辑主程序 · 请先保存" }
+                            : proc.kind === "explorer" ? { cls: "b-warn", txt: "桌面资源管理器外壳" }
+                            : proc.kind === "system" ? { cls: "b-gray", txt: "系统核心保护" }
+                            : { cls: "b-warn", txt: "应用进程占用" };
+                          return (
+                            <div className="item-box row-sb" style={{ background: proc.kind === "active_editor" ? "#fffbeb" : "#fff" }} key={proc.pid}>
+                              <div style={{ flex: 1, minWidth: 0 }}>
+                                <div className="row">
+                                  <b>{proc.name}</b>
+                                  <span className="badge b-gray">PID: {proc.pid}</span>
+                                  <span className={`badge ${badge.cls}`}>{badge.txt}</span>
+                                </div>
+                                <div className="sub" style={{ marginTop: 2 }}>{proc.reason}</div>
+                                {proc.exePath && <div className="mono">{proc.exePath}</div>}
+                              </div>
+                              <div className="row" style={{ flexShrink: 0 }}>
+                                <button
+                                  className={`btn btn-s ${proc.kind === "active_editor" ? "btn-o" : "btn-p"}`}
+                                  disabled={busy !== "" || !proc.canKill}
+                                  onClick={() => void runAct(`kill_${proc.pid}`, "释放占用失败", async () => {
+                                    const rep = await api.unlockFileProcesses(lockReport.targetPath, [proc.pid]);
+                                    setLockReport(rep);
+                                    setToolMsg(`已释放进程「${proc.name} (PID ${proc.pid})」的文件占用！`);
+                                  })}
+                                >
+                                  {proc.kind === "explorer" ? "平滑刷新外壳释放" : proc.kind === "active_editor" ? "强制结束(已保存)" : "结束占用"}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </>
+                    )}
+                  </>
+                )}
+              </section>
+            )}
+
+            {toolSub === "chat_remnant" && (
+              <>
+                <section className="card col">
+                  <div className="row-sb">
+                    <div style={{ flex: 1, minWidth: 260 }}>
+                      <div className="row">
+                        <b style={{ fontSize: 15.5 }}>微信 / 企业微信存储空间专项透视与分类安全瘦身</b>
+                        <span className="badge b-safe">🔒 硬件级锁死 Msg/*.db 聊天记录库</span>
+                      </div>
+                      <div className="sub">自动跨盘追踪自定义存储目录与资料备份目录；拆解出<b>朋友圈临时缓存、BLAKE3 逐字节核验的 `(1)/(2)` 同目录重复接收件、超期群聊自动缓存视频</b>，全数移入回收站可还原。</div>
+                    </div>
+                    <div className="row">
+                      <select className="inp" value={chatAgeDays} onChange={(e) => setChatAgeDays(Number(e.target.value))}>
+                        <option value={30}>群视频：超过 30 天（1个月）</option>
+                        <option value={90}>群视频：超过 90 天（3个月·推荐）</option>
+                        <option value={180}>群视频：超过 180 天（半年）</option>
+                        <option value={0}>群视频：全部缓存视频</option>
+                      </select>
+                      <button
+                        className="btn btn-p"
+                        disabled={busy !== ""}
+                        onClick={() => void runAct("chatScan", "扫描微信/企微目录失败", async () => {
+                          setToolMsg(null);
+                          const res = await api.scanChatStorage(chatAgeDays);
+                          setChatInfo(res);
+                          setChatSel(new Set(res.buckets.filter((b) => b.cleanable && b.defaultChecked && b.sizeBytes > 0).map((b) => b.id)));
+                        })}
+                      >
+                        <Search size={14} className={busy === "chatScan" ? "spin" : ""} />
+                        <span>{busy === "chatScan" ? "正在深度透视..." : "透视微信/企微空间"}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {chatInfo && (
+                    <>
+                      {chatInfo.detectedRoots.length === 0 ? (
+                        <div className="xs">未在本机检测到微信或企业微信本地数据目录。</div>
+                      ) : (
+                        <>
+                          <div className="banner bn-info">
+                            <span>
+                              已定位目录：{chatInfo.detectedRoots.join(" ； ")} · 可安全瘦身 <b>{fmtBytes(chatInfo.cleanableBytes)}</b>（已底层锁定保护聊天数据库与唯一原件 <b>{fmtBytes(chatInfo.protectedBytes)}</b>）
+                            </span>
+                          </div>
+                          {chatInfo.buckets.map((b) => {
+                            const checked = chatSel.has(b.id);
+                            const isExp = chatExp.has(b.id);
+                            return (
+                              <div className="item-box col" style={{ background: !b.cleanable ? "#f0fdf4" : "#fff" }} key={b.id}>
+                                <div className="row-sb">
+                                  <div className="row" style={{ flex: 1, minWidth: 0, flexWrap: "nowrap", alignItems: "flex-start" }}>
+                                    {b.cleanable && (
+                                      <input
+                                        type="checkbox"
+                                        className="chk"
+                                        style={{ marginTop: 3 }}
+                                        checked={checked}
+                                        disabled={b.sizeBytes === 0}
+                                        onChange={() => toggleSet(setChatSel, b.id)}
+                                      />
+                                    )}
+                                    <div style={{ minWidth: 0 }}>
+                                      <div className="row">
+                                        <span className="badge b-gray">{b.appName}</span>
+                                        <b>{b.categoryTitle}</b>
+                                        <span className={`badge ${!b.cleanable ? "b-safe" : b.sizeBytes > 0 ? "b-warn" : "b-gray"}`}>
+                                          {fmtBytes(b.sizeBytes)}（{b.fileCount} 项）
+                                        </span>
+                                      </div>
+                                      <div className="tip">🛡️ {b.safetyNote}</div>
+                                    </div>
+                                  </div>
+                                  <div className="row" style={{ flexShrink: 0 }}>
+                                    {b.sampleFiles.length > 0 && (
+                                      <button className="btn btn-o btn-s" onClick={() => toggleSet(setChatExp, b.id)}>
+                                        <span>{isExp ? "收起样本" : "预览样本"}</span>
+                                      </button>
+                                    )}
+                                    <button className="btn btn-o btn-s" onClick={() => api.openInExplorer(b.pathHint)}><FolderOpen size={13} /><span>打开目录</span></button>
+                                  </div>
+                                </div>
+                                {isExp && b.sampleFiles.length > 0 && (
+                                  <div className="samples">
+                                    {b.sampleFiles.map((sf) => (
+                                      <div className="sample-row" key={sf}>
+                                        <span className="mono">{sf}</span>
+                                        <button className="btn btn-o btn-s" onClick={() => api.openInExplorer(sf)}>定位</button>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                          <div className="row-sb">
+                            <span className="xs">💡 如需跨文件夹排查散落在不同群聊与项目目录的同名文档，可前往左侧「闲时文件查重」。</span>
+                            <button
+                              className="btn btn-ok"
+                              disabled={busy !== "" || chatSel.size === 0}
+                              onClick={() => void runAct("chatClean", "清理微信/企微冗余失败", async () => {
+                                const res = await api.cleanChatStorage(Array.from(chatSel), chatAgeDays);
+                                setToolMsg(`${res.message}，共释放 ${fmtBytes(res.freedBytes)}！`);
+                                const refreshed = await api.scanChatStorage(chatAgeDays);
+                                setChatInfo(refreshed);
+                                setChatSel(new Set());
+                                await syncDiskAndHist();
+                              })}
+                            >
+                              <Trash2 size={14} /><span>{busy === "chatClean" ? "正在移入回收站..." : "将已选微信/企微冗余项移入回收站"}</span>
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </>
+                  )}
+                </section>
+
+                <section className="card col">
+                  <div className="row-sb">
+                    <div>
+                      <div className="row">
+                        <b style={{ fontSize: 15.5 }}>办公软件静默升级残留“历史旧版本尸骸”专清</b>
+                        <span className="badge b-safe">双重保护最新激活版本 + 运行中目录</span>
+                      </div>
+                      <div className="sub">自动排查 WPS、飞书、企业微信、Chrome/Edge、VS Code 及 NVIDIA 显卡驱动升级后遗留在 C 盘的废弃老版本号目录（常可腾出 1~5 GB）。</div>
+                    </div>
+                    <button
+                      className="btn btn-p"
+                      disabled={busy !== ""}
+                      onClick={() => void runAct("remScan", "扫描旧版本残留失败", async () => {
+                        const list = await api.scanAppRemnants();
+                        setRemnants(list);
+                        setRemnantSel(new Set(list.filter((x) => x.canClean).map((x) => x.path)));
+                      })}
+                    >
+                      <Search size={14} className={busy === "remScan" ? "spin" : ""} />
+                      <span>{busy === "remScan" ? "扫描中..." : "扫描旧版本残留"}</span>
+                    </button>
+                  </div>
+
+                  {remnants && (
+                    remnants.length === 0 ? (
+                      <div className="banner bn-ok"><CheckCircle2 size={17} /><span>非常干净！未检测到堆积的历史旧版本软件残留目录。</span></div>
+                    ) : (
+                      <>
+                        {remnants.map((r) => (
+                          <div className="item-box row-sb" style={{ background: "#fff" }} key={r.id}>
+                            <label className="row" style={{ flex: 1, minWidth: 0, cursor: r.canClean ? "pointer" : "not-allowed", flexWrap: "nowrap" }}>
+                              <input
+                                type="checkbox"
+                                className="chk"
+                                checked={remnantSel.has(r.path)}
+                                disabled={!r.canClean}
+                                onChange={() => toggleSet(setRemnantSel, r.path)}
+                              />
+                              <div style={{ minWidth: 0 }}>
+                                <div className="row">
+                                  <b>{r.appName}</b>
+                                  <span className="badge b-warn">废弃旧版: {r.oldVersion}</span>
+                                  <span className="badge b-safe">✓ 已保留当前新版: {r.keptVersion}</span>
+                                  <span className="xs">更新于 {fmtDate(r.modifiedTs)}</span>
+                                  {r.requiresAdmin && <span className="badge b-deep">系统目录（需管理员）</span>}
+                                </div>
+                                <div className="mono">{r.path}</div>
+                              </div>
+                            </label>
+                            <div className="row" style={{ flexShrink: 0 }}>
+                              <b>{fmtBytes(r.sizeBytes)}</b>
+                              <button className="btn btn-o btn-s" onClick={() => api.openInExplorer(r.path)}><FolderOpen size={13} /><span>定位</span></button>
+                            </div>
+                          </div>
+                        ))}
+                        <div className="row-sb">
+                          <span className="xs">🛡️ 所有清理的旧版目录均移入 Windows 回收站，安全可逆。</span>
+                          <button
+                            className="btn btn-ok"
+                            disabled={busy !== "" || remnantSel.size === 0}
+                            onClick={() => void runAct("remClean", "清理旧版残留失败", async () => {
+                              const res = await api.cleanAppRemnants(Array.from(remnantSel));
+                              setToolMsg(`${res.message}，共腾出 ${fmtBytes(res.freedBytes)}！`);
+                              const next = await api.scanAppRemnants();
+                              setRemnants(next);
+                              setRemnantSel(new Set());
+                              await syncDiskAndHist();
+                            })}
+                          >
+                            <Trash2 size={14} /><span>将已选旧版残骸移入回收站</span>
+                          </button>
+                        </div>
+                      </>
+                    )
+                  )}
+                </section>
+              </>
+            )}
+
+            {toolSub === "folders" && (
+              <section className="card col">
+                <div className="row-sb">
+                  <div>
+                    <div className="row">
+                      <HardDrive size={17} color="#2563eb" />
+                      <b style={{ fontSize: 15.5 }}>C 盘个人与应用目录体积排行榜 Top 20（穿透揪出“海量小文件”空间黑洞）</b>
+                    </div>
+                    <div className="sub">弥补“单个大文件扫描”发现不了 10 万个小碎文件吃掉几十 GB 的盲区；自动跳过已无损搬迁至其他盘的目录软链接（只读透视不误删）。</div>
+                  </div>
+                  <button
+                    className="btn btn-p"
+                    disabled={busy !== ""}
+                    onClick={() => void runAct("heavyDir", "大目录透视失败", async () => {
+                      setHeavyFolders(await api.scanHeavyFolders(20));
+                    })}
+                  >
+                    <Search size={14} className={busy === "heavyDir" ? "spin" : ""} />
+                    <span>{busy === "heavyDir" ? "8核并行统计中..." : "极速透视 C 盘大目录"}</span>
+                  </button>
+                </div>
+
+                {!heavyFolders ? (
+                  <div className="xs">点击右上角「极速透视 C 盘大目录」，3 秒列出当前吃掉 C 盘空间最多的前 20 个文件夹。</div>
+                ) : heavyFolders.length === 0 ? (
+                  <div className="banner bn-ok"><CheckCircle2 size={17} /><span>当前用户目录下未发现超过 20 MB 的大体积 C 盘文件夹。</span></div>
+                ) : (
+                  heavyFolders.map((hf, idx) => {
+                    const maxBytes = heavyFolders[0]?.sizeBytes || 1;
+                    const pct = Math.max(4, Math.round((hf.sizeBytes / maxBytes) * 100));
+                    return (
+                      <div className="item-box col" style={{ background: "#fff", gap: 5 }} key={hf.path}>
+                        <div className="row-sb">
+                          <div className="row">
+                            <span className="badge b-warn">#{idx + 1}</span>
+                            <b>{hf.name}</b>
+                            <span className="badge b-gray">{hf.tag}</span>
+                            <span className="xs">{hf.fileCount.toLocaleString()} 个文件</span>
+                          </div>
+                          <div className="row">
+                            <b style={{ fontSize: 15, color: "#0f172a" }}>{fmtBytes(hf.sizeBytes)}</b>
+                            <button className="btn btn-o btn-s" onClick={() => api.openInExplorer(hf.path)}><FolderOpen size={13} /><span>打开定位</span></button>
+                          </div>
+                        </div>
+                        <div className="bar" style={{ height: 7, margin: "2px 0" }}>
+                          <div className={idx < 3 ? "f-warn" : "f-ok"} style={{ width: `${pct}%` }} />
+                        </div>
+                        <div className="mono">{hf.path}</div>
+                        <div className="tip">💡 {hf.advice}</div>
+                      </div>
+                    );
+                  })
+                )}
+              </section>
+            )}
+
+            {toolSub === "menu_aid" && (
+              <>
+                <section className="card col">
+                  <div>
+                    <b style={{ fontSize: 15.5 }}>日常办公四大高频小故障 · 一键自愈急救箱</b>
+                    <div className="sub">把平时需要重启电脑或找网管处理的常见桌面、缩略图、打印卡死与网页解析故障，浓缩为一键安全自愈操作。</div>
+                  </div>
+                  <div className="aid-grid">
+                    {([
+                      [
+                        "rebuild_icon_cache",
+                        "桌面图标变白纸 / DWG与图片缩略图不显示",
+                        "自动清理损坏的 IconCache 与 ThumbCache 缩略图数据库并平滑刷新桌面（桌面会闪烁约 1~2 秒，不影响已打开的办公软件）。",
+                        "一键重建图标与缩略图",
+                        "免管理员",
+                      ],
+                      [
+                        "restart_explorer",
+                        "任务栏卡死无响应 / 让右键瘦身立即生效",
+                        "无需重启电脑，平滑重启 Windows 资源管理器外壳（已打开的 CAD、WPS、Office 文档窗口不受影响）。",
+                        "平滑重启桌面外壳",
+                        "免管理员",
+                      ],
+                      [
+                        "reset_print_spooler",
+                        "打印机 / 绘图仪晒图队列卡死“正在删除”",
+                        "自动停止打印后台服务 (Spooler)，清空卡死的残余打印假死队列文件并重新拉起打印服务。",
+                        "一键清堵重置打印队列",
+                        "按需授权",
+                      ],
+                      [
+                        "flush_dns",
+                        "聊天正常但网页 / OA协同系统突然打不开",
+                        "一键无损刷新本机污染或过期的 DNS 域名解析缓存（绝不改动本机固定 IP、网关及任何网卡配置）。",
+                        "无损刷新 DNS 缓存",
+                        "免管理员",
+                      ],
+                    ] as const).map(([aid, title, desc, btnLbl, tag]) => (
+                      <div className="item-box col" style={{ background: "#fff", justifyContent: "space-between" }} key={aid}>
+                        <div>
+                          <div className="row-sb">
+                            <b>{title}</b>
+                            <span className={`badge ${tag === "免管理员" ? "b-safe" : "b-warn"}`}>{tag}</span>
+                          </div>
+                          <div className="sub" style={{ marginTop: 4 }}>{desc}</div>
+                        </div>
+                        <div style={{ marginTop: 8 }}>
+                          <button
+                            className="btn btn-o btn-s"
+                            disabled={busy !== ""}
+                            onClick={() => void runAct(`aid_${aid}`, "执行急救操作失败", async () => {
+                              setToolMsg(null);
+                              const res = await api.runFirstAid(aid);
+                              if (res.success) setToolMsg(res.message);
+                              else setErr(res.message);
+                            })}
+                          >
+                            <Wrench size={13} /><span>{busy === `aid_${aid}` ? "正在修复..." : btnLbl}</span>
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+
+                <section className="card col">
+                  <div className="row-sb">
+                    <div style={{ flex: 1, minWidth: 260 }}>
+                      <div className="row">
+                        <b style={{ fontSize: 15.5 }}>鼠标右键菜单转圈卡顿（2~3 秒才弹出）无损瘦身</b>
+                        <span className="badge b-safe">免提权 · 系统原生 Shell Blocked 协议</span>
+                      </div>
+                      <div className="sub">自动过滤保护 Windows 系统核心菜单与 7-Zip/WinRAR/CAD 常用扩展，揪出拖慢右键弹出速度的网盘同步钩子、显卡慢速面板与推广菜单；<b>不删原注册表项，随时一键还原</b>。</div>
+                    </div>
+                    <div className="row">
+                      <button className="btn btn-o btn-s" disabled={busy !== ""} onClick={() => void runAct("cmLoad", "刷新右键列表失败", async () => { setCmInfo(await api.getContextMenus()); })}>
+                        <RefreshCw size={13} className={busy === "cmLoad" ? "spin" : ""} /><span>刷新</span>
+                      </button>
+                      {cmInfo?.hasBackup && (
+                        <button className="btn btn-o btn-s" disabled={busy !== ""} onClick={() => void runAct("cmRestore", "还原右键菜单失败", async () => {
+                          setCmInfo(await api.restoreContextMenus());
+                          setToolMsg("已按本地备份快照完整恢复所有右键菜单扩展（点击上方『平滑重启桌面外壳』即可立即显现）！");
+                        })}>
+                          <RotateCcw size={13} /><span>一键恢复原状</span>
+                        </button>
+                      )}
+                      <button
+                        className="btn btn-p btn-s"
+                        disabled={busy !== "" || !cmInfo || cmInfo.recommendCount === 0}
+                        onClick={() => void runAct("cmOpt", "一键瘦身右键菜单失败", async () => {
+                          const next = await api.applyRecommendedContextMenus();
+                          setCmInfo(next);
+                          setToolMsg("已一键停用拖慢右键速度的臃肿扩展（可点击上方急救箱『平滑重启桌面外壳』立即体验秒弹效果）！");
+                        })}
+                      >
+                        <Zap size={13} />
+                        <span>{cmInfo && cmInfo.recommendCount > 0 ? `一键停用臃肿右键项 (${cmInfo.recommendCount})` : "✓ 推荐瘦身项已就绪"}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {!cmInfo ? (
+                    <div className="xs">正在读取本机第三方右键 Shell 扩展组件…</div>
+                  ) : cmInfo.items.length === 0 ? (
+                    <div className="banner bn-ok"><CheckCircle2 size={17} /><span>未检测到拖慢系统的第三方臃肿右键 Shell 扩展，您的右键菜单非常精简。</span></div>
+                  ) : (
+                    cmInfo.items.map((it) => {
+                      const adv =
+                        it.advice === "recommend_disable" ? { cls: "b-warn", txt: "建议停用提速" }
+                        : it.advice === "keep" ? { cls: "b-safe", txt: "常用工具建议保留" }
+                        : { cls: "b-gray", txt: "按需自选" };
+                      return (
+                        <div className="item-box row-sb" style={{ background: !it.enabled ? "#f8fafc" : "#fff" }} key={it.clsid}>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div className="row">
+                              <b>{it.name}</b>
+                              <span className={`badge ${it.enabled ? "b-warn" : "b-safe"}`}>{it.enabled ? "当前：启用中" : "✓ 已停用加载"}</span>
+                              <span className={`badge ${adv.cls}`}>{adv.txt}</span>
+                              <span className="badge b-gray">{it.scopeLabel}</span>
+                            </div>
+                            <div className="sub" style={{ marginTop: 2 }}>{it.reason}</div>
+                            <div className="mono">{it.dllPath} ({it.clsid})</div>
+                          </div>
+                          <button
+                            className={`btn btn-s ${it.enabled ? "btn-p" : "btn-o"}`}
+                            disabled={busy !== ""}
+                            onClick={() => void runAct(`cm_${it.clsid}`, "切换右键菜单状态失败", async () => {
+                              const next = await api.setContextMenuState(it.clsid, !it.enabled);
+                              setCmInfo(next);
+                              setToolMsg(`已${it.enabled ? "停用" : "恢复"}「${it.name}」右键扩展（平滑重启桌面外壳后即刻生效）。`);
+                            })}
+                          >
+                            {it.enabled ? "停用此右键项" : "恢复此右键项"}
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
+                </section>
+              </>
+            )}
           </>
         )}
 
