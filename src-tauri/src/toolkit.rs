@@ -29,6 +29,7 @@ use std::os::windows::process::CommandExt;
 #[cfg(target_os = "windows")]
 mod win_rm {
     use std::os::windows::ffi::OsStrExt;
+    use std::path::PathBuf;
 
     const CCH_RM_SESSION_KEY: usize = 32;
     const CCH_RM_MAX_APP_NAME: usize = 255;
