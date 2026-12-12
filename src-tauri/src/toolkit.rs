@@ -28,13 +28,18 @@ use std::os::windows::process::CommandExt;
 
 #[cfg(target_os = "windows")]
 mod win_rm {
+    use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
-    const CCH_RM_SESSION_KEY: usize = 32;
     const CCH_RM_MAX_APP_NAME: usize = 255;
     const CCH_RM_MAX_SVC_NAME: usize = 63;
     const ERROR_MORE_DATA: u32 = 234;
+    const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+    const FILE_SHARE_ALL: u32 = 0x0001 | 0x0002 | 0x0004;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_PROCESS_IDS_USING_FILE_INFO: u32 = 47;
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -62,6 +67,18 @@ mod win_rm {
         pub restartable: i32,
     }
 
+    #[repr(C)]
+    struct IoStatusBlock {
+        status_or_ptr: usize,
+        information: usize,
+    }
+
+    #[repr(C)]
+    struct FilePidsBuf {
+        count: u32,
+        list: [usize; 256],
+    }
+
     #[link(name = "rstrtmgr")]
     extern "system" {
         fn RmStartSession(p_handle: *mut u32, flags: u32, key: *mut u16) -> u32;
@@ -84,53 +101,156 @@ mod win_rm {
         ) -> u32;
     }
 
-    pub fn query_rm_locking_pids(paths: &[PathBuf]) -> Vec<(u32, String, u32)> {
-        if paths.is_empty() {
-            return Vec::new();
-        }
-        unsafe {
-            let mut handle: u32 = 0;
-            let mut key = [0u16; CCH_RM_SESSION_KEY + 1];
-            if RmStartSession(&mut handle, 0, key.as_mut_ptr()) != 0 {
-                return Vec::new();
-            }
-            let wide_storage: Vec<Vec<u16>> = paths
-                .iter()
-                .map(|p| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect())
-                .collect();
-            for chunk in wide_storage.chunks(64) {
-                let ptrs: Vec<*const u16> = chunk.iter().map(|w| w.as_ptr()).collect();
-                let _ = RmRegisterResources(
-                    handle,
-                    ptrs.len() as u32,
-                    ptrs.as_ptr(),
-                    0,
-                    std::ptr::null(),
-                    0,
-                    std::ptr::null(),
-                );
-            }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateFileW(
+            file_name: *const u16,
+            desired_access: u32,
+            share_mode: u32,
+            security_attributes: *const c_void,
+            creation_disposition: u32,
+            flags_and_attributes: u32,
+            template_file: isize,
+        ) -> isize;
+        fn CloseHandle(object: isize) -> i32;
+    }
 
-            let mut needed: u32 = 0;
-            let mut count: u32 = 0;
-            let mut reasons: u32 = 0;
-            let rc = RmGetList(handle, &mut needed, &mut count, std::ptr::null_mut(), &mut reasons);
-            let mut out = Vec::new();
-            if (rc == ERROR_MORE_DATA || rc == 0) && needed > 0 {
-                let cap = (needed + 4).min(128) as usize;
-                let mut buf: Vec<RmProcessInfo> = vec![std::mem::zeroed(); cap];
-                count = cap as u32;
-                if RmGetList(handle, &mut needed, &mut count, buf.as_mut_ptr(), &mut reasons) == 0 {
-                    for info in &buf[..(count as usize).min(cap)] {
-                        let end = info.app_name.iter().position(|&c| c == 0).unwrap_or(info.app_name.len());
-                        let app = String::from_utf16_lossy(&info.app_name[..end]);
-                        out.push((info.process.pid, app, info.app_type));
-                    }
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationFile(
+            file_handle: isize,
+            io_status_block: *mut IoStatusBlock,
+            file_information: *mut c_void,
+            length: u32,
+            file_information_class: u32,
+        ) -> i32;
+    }
+
+    fn to_clean_wide(p: &Path) -> Vec<u16> {
+        let s = p.to_string_lossy();
+        let clean = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+            rest.to_string()
+        } else {
+            s.into_owned()
+        };
+        std::ffi::OsStr::new(&clean)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    unsafe fn run_rm_session(wide_files: &[Vec<u16>]) -> Result<Vec<(u32, String, u32)>, u32> {
+        let mut handle: u32 = 0;
+        let mut key = [0u16; 64];
+        let rc_start = RmStartSession(&mut handle, 0, key.as_mut_ptr());
+        if rc_start != 0 {
+            return Err(rc_start);
+        }
+        let ptrs: Vec<*const u16> = wide_files.iter().map(|w| w.as_ptr()).collect();
+        let rc_reg = RmRegisterResources(
+            handle,
+            ptrs.len() as u32,
+            ptrs.as_ptr(),
+            0,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+        );
+        if rc_reg != 0 {
+            let _ = RmEndSession(handle);
+            return Err(rc_reg);
+        }
+        let mut needed: u32 = 0;
+        let mut count: u32 = 0;
+        let mut reasons: u32 = 0;
+        let rc_get = RmGetList(handle, &mut needed, &mut count, std::ptr::null_mut(), &mut reasons);
+        if rc_get != 0 && rc_get != ERROR_MORE_DATA {
+            let _ = RmEndSession(handle);
+            return Err(rc_get);
+        }
+        let mut out = Vec::new();
+        if needed > 0 {
+            let cap = (needed + 8).min(256) as usize;
+            let mut buf: Vec<RmProcessInfo> = vec![std::mem::zeroed(); cap];
+            count = cap as u32;
+            if RmGetList(handle, &mut needed, &mut count, buf.as_mut_ptr(), &mut reasons) == 0 {
+                for info in &buf[..(count as usize).min(cap)] {
+                    let end = info.app_name.iter().position(|&c| c == 0).unwrap_or(info.app_name.len());
+                    let app = String::from_utf16_lossy(&info.app_name[..end]);
+                    out.push((info.process.pid, app, info.app_type));
                 }
             }
-            let _ = RmEndSession(handle);
-            out
         }
+        let _ = RmEndSession(handle);
+        Ok(out)
+    }
+
+    pub fn query_rm_locking_pids(file_paths: &[PathBuf]) -> Vec<(u32, String, u32)> {
+        if file_paths.is_empty() {
+            return Vec::new();
+        }
+        let wide_storage: Vec<Vec<u16>> = file_paths.iter().map(|p| to_clean_wide(p)).collect();
+        let mut out = Vec::new();
+        unsafe {
+            for chunk in wide_storage.chunks(32) {
+                match run_rm_session(chunk) {
+                    Ok(list) => out.extend(list),
+                    Err(_) if chunk.len() > 1 => {
+                        // 防止单个无权限或特殊文件污染整批会话：降级逐文件隔离探测
+                        for single in chunk {
+                            if let Ok(list) = run_rm_session(std::slice::from_ref(single)) {
+                                out.extend(list);
+                            }
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+        out
+    }
+
+    /// 内核 NTFS FileProcessIdsUsingFileInformation 句柄直查（免管理员权限，支持独占锁文件及被监听的空文件夹本身！）
+    pub fn query_nt_file_pids(paths: &[PathBuf]) -> Vec<u32> {
+        let mut out = Vec::new();
+        unsafe {
+            for p in paths {
+                let wide = to_clean_wide(p);
+                let h = CreateFileW(
+                    wide.as_ptr(),
+                    FILE_READ_ATTRIBUTES,
+                    FILE_SHARE_ALL,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS,
+                    0,
+                );
+                if h == -1 || h == 0 {
+                    continue;
+                }
+                let mut iosb = IoStatusBlock { status_or_ptr: 0, information: 0 };
+                let mut pids_buf = FilePidsBuf { count: 0, list: [0usize; 256] };
+                let status = NtQueryInformationFile(
+                    h,
+                    &mut iosb,
+                    (&mut pids_buf as *mut FilePidsBuf).cast::<c_void>(),
+                    std::mem::size_of::<FilePidsBuf>() as u32,
+                    FILE_PROCESS_IDS_USING_FILE_INFO,
+                );
+                if status == 0 || status == (0x8000_0005u32 as i32) {
+                    let n = (pids_buf.count as usize).min(pids_buf.list.len());
+                    for &raw_pid in &pids_buf.list[..n] {
+                        if raw_pid > 0 {
+                            out.push(raw_pid as u32);
+                        }
+                    }
+                }
+                let _ = CloseHandle(h);
+            }
+        }
+        out
     }
 }
 
@@ -138,6 +258,9 @@ mod win_rm {
 mod win_rm {
     use std::path::PathBuf;
     pub fn query_rm_locking_pids(_paths: &[PathBuf]) -> Vec<(u32, String, u32)> {
+        Vec::new()
+    }
+    pub fn query_nt_file_pids(_paths: &[PathBuf]) -> Vec<u32> {
         Vec::new()
     }
 }
@@ -199,13 +322,22 @@ pub fn inspect_file_locks(target_path: &str) -> Result<FileLockReport, String> {
     }
 
     let canon_root = fs::canonicalize(&p)
-        .map(|c| PathBuf::from(c.to_string_lossy().trim_start_matches(r"\\?\")))
+        .map(|c| {
+            let s = c.to_string_lossy();
+            if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+                PathBuf::from(format!(r"\\{rest}"))
+            } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+                PathBuf::from(rest)
+            } else {
+                c
+            }
+        })
         .unwrap_or_else(|_| p.clone());
 
-    let mut probe_paths = vec![canon_root.clone()];
-    if canon_root != p {
-        probe_paths.push(p.clone());
-    }
+    // 关键修复：Restart Manager (RmRegisterResources / RmGetList) 仅接受文件路径！
+    // 若传入文件夹路径会导致 RmGetList 因无 FILE_FLAG_BACKUP_SEMANTICS 返回 ERROR_ACCESS_DENIED 并阻断整批查询！
+    let mut rm_file_paths = Vec::new();
+    let mut nt_probe_paths = vec![canon_root.clone()];
     let mut lock_hints = Vec::new();
     let check_hint = |fp: &Path, hints: &mut Vec<String>| {
         if hints.len() >= 10 { return; }
@@ -220,20 +352,31 @@ pub fn inspect_file_locks(target_path: &str) -> Result<FileLockReport, String> {
         for entry in WalkDir::new(&canon_root).max_depth(4).follow_links(false).into_iter().flatten() {
             if entry.file_type().is_file() {
                 check_hint(entry.path(), &mut lock_hints);
-                if probe_paths.len() < 500 {
-                    probe_paths.push(entry.into_path());
+                if rm_file_paths.len() < 500 {
+                    let ep = entry.into_path();
+                    nt_probe_paths.push(ep.clone());
+                    rm_file_paths.push(ep);
                 }
+            } else if entry.file_type().is_dir() && nt_probe_paths.len() < 550 && entry.path() != canon_root {
+                nt_probe_paths.push(entry.into_path());
             }
         }
-    } else if let Some(par) = canon_root.parent() {
-        if let Ok(rd) = fs::read_dir(par) {
-            for e in rd.flatten() {
-                check_hint(&e.path(), &mut lock_hints);
+    } else {
+        rm_file_paths.push(canon_root.clone());
+        if canon_root != p {
+            rm_file_paths.push(p.clone());
+        }
+        if let Some(par) = canon_root.parent() {
+            if let Ok(rd) = fs::read_dir(par) {
+                for e in rd.flatten() {
+                    check_hint(&e.path(), &mut lock_hints);
+                }
             }
         }
     }
 
-    let rm_hits = win_rm::query_rm_locking_pids(&probe_paths);
+    let rm_hits = win_rm::query_rm_locking_pids(&rm_file_paths);
+    let nt_hits = win_rm::query_nt_file_pids(&nt_probe_paths);
     let mut sys = System::new();
     sys.refresh_processes(ProcessesToUpdate::All, true);
 
@@ -257,6 +400,20 @@ pub fn inspect_file_locks(target_path: &str) -> Result<FileLockReport, String> {
         };
         let (kind, reason, can_kill) = classify_locking_process(pid, &exe_name, app_type);
         processes.push(LockingProcessItem { pid, name: display, exe_path, kind: kind.into(), reason, can_kill });
+    }
+
+    for pid in nt_hits {
+        if !seen_pids.insert(pid) { continue; }
+        let sp = sys.process(sysinfo::Pid::from_u32(pid));
+        let exe_name = sp
+            .map(|pr| pr.name().to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("PID {pid}"));
+        let exe_path = sp
+            .and_then(|pr| pr.exe().map(|x| x.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        let (kind, reason, can_kill) = classify_locking_process(pid, &exe_name, 0);
+        processes.push(LockingProcessItem { pid, name: exe_name, exe_path, kind: kind.into(), reason, can_kill });
     }
 
     // 补充扫描工作目录 (CWD) 或自身程序位于目标文件夹/U盘内的进程（解决命令行或便携软件占住目录导致无法重命名/弹出U盘！）
@@ -1391,10 +1548,13 @@ mod tests {
             let _held_handle = fs::OpenOptions::new().read(true).write(true).open(&tmp).unwrap();
             let rep = inspect_file_locks(&tmp.to_string_lossy()).unwrap();
             assert!(rep.exists);
-            // 当前测试进程正持有打开的文件句柄，rstrtmgr.dll 必须能成功调用且自身进程被保护锁标记为 can_kill = false！
-            if let Some(me) = rep.processes.iter().find(|p| p.pid == std::process::id()) {
-                assert!(!me.can_kill, "自身进程在占用报告中必须被保护不可自杀");
-            }
+            // 当前测试进程正持有打开的文件句柄，rstrtmgr/NTFS 句柄探测必须精准检出自身进程且被保护锁标记为 can_kill = false！
+            let me = rep
+                .processes
+                .iter()
+                .find(|p| p.pid == std::process::id())
+                .expect("实机句柄探测必须检出当前持有文件句柄的进程 PID");
+            assert!(!me.can_kill, "自身进程在占用报告中必须被保护不可自杀");
             drop(_held_handle);
             let _ = fs::remove_file(&tmp);
         }
