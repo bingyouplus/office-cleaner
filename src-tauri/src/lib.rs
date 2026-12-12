@@ -25,7 +25,7 @@ struct CleanActionResult {
     disk: DiskSpaceInfo,
 }
 
-const AUTH_DENIED_MSG: &str = "请向二院申请权限";
+const AUTH_DENIED_MSG: &str = "请向粤建二院申请权限";
 
 fn require_auth() -> Result<(), String> {
     if system::check_org_permission() { Ok(()) } else { Err(AUTH_DENIED_MSG.into()) }
@@ -281,17 +281,19 @@ mod e2e_tests {
         assert_eq!((freed2, deleted2), (25_000, 1));
         assert!(dup_a.exists() && !dup_b.exists());
 
-        // 5) 授权令牌边界测试（双轮旋转混淆参数核验，绝不暴露任何明文规则）
-        let (t_base, t_lo, t_hi) = system::org_guard_bounds();
-        assert!(!system::verify_org_token(t_base));
-        assert!(!system::verify_org_token(t_base | (t_lo - 1)));
-        assert!(system::verify_org_token(t_base | t_lo));
-        assert!(system::verify_org_token(t_base | 128));
-        assert!(system::verify_org_token(t_base | t_hi));
-        assert!(!system::verify_org_token(t_base | (t_hi + 1)));
-        assert!(!system::verify_org_token(t_base | 255));
-        assert!(!system::verify_org_token(0x7F00_0001));
-        assert_eq!(AUTH_DENIED_MSG, "请向二院申请权限");
+        // 5) 首次启动 180 天有效期边界、签名防篡改与防时间回拨测试
+        let t0 = 1_765_000_000i64;
+        assert!(system::is_lease_valid_at(t0, t0, t0));
+        assert!(system::is_lease_valid_at(t0, t0 + 90 * 86_400, t0 + 90 * 86_400));
+        assert!(system::is_lease_valid_at(t0, t0 + 180 * 86_400, t0 + 180 * 86_400));
+        assert!(!system::is_lease_valid_at(t0, t0 + 180 * 86_400, t0 + 180 * 86_400 + 1));
+        // 验证到期后人为把系统时间往回调 100 天仍被 max_seen_ts 识别拦截
+        assert!(!system::is_lease_valid_at(t0, t0 + 181 * 86_400, t0 + 80 * 86_400));
+        let tok = system::encode_lease_token(t0, t0 + 3600);
+        assert_eq!(system::decode_lease_token(&tok), Some((t0, t0 + 3600)));
+        assert!(system::decode_lease_token(&format!("{}:{}:deadbeef", t0 + 99999, t0 + 99999)).is_none());
+        assert!(system::check_org_permission());
+        assert_eq!(AUTH_DENIED_MSG, "请向粤建二院申请权限");
 
         system::remove_dir_fast(&base).unwrap();
     }

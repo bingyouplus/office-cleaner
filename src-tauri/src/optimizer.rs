@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HiveKind {
+pub(crate) enum HiveKind {
     Hkcu,
     Hklm,
 }
@@ -34,7 +34,7 @@ impl HiveKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "val")]
-enum SavedRegVal {
+pub(crate) enum SavedRegVal {
     Missing,
     Dword(u32),
     Sz(String),
@@ -94,7 +94,7 @@ pub fn encode_startup_approved(enable: bool) -> [u8; 12] {
 }
 
 #[cfg(target_os = "windows")]
-mod win_reg {
+pub(crate) mod win_reg {
     use super::{humanize_io_err, HiveKind, SavedRegVal};
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
@@ -284,7 +284,7 @@ mod win_reg {
 }
 
 #[cfg(not(target_os = "windows"))]
-mod win_reg {
+pub(crate) mod win_reg {
     use super::{HiveKind, SavedRegVal};
     pub fn enum_string_values(_hive: HiveKind, _subkey: &str) -> Vec<(String, String)> { Vec::new() }
     pub fn query_value(_hive: HiveKind, _subkey: &str, _name: &str) -> SavedRegVal { SavedRegVal::Missing }

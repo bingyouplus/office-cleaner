@@ -410,43 +410,137 @@ pub fn list_non_c_ntfs_drives(min_avail_bytes: u64) -> Vec<TargetDriveOption> {
     out
 }
 
-#[inline(never)]
-fn dec_guard_param(enc: u32, salt: u32) -> u32 {
-    let x = std::hint::black_box(enc) ^ std::hint::black_box(salt);
-    x.rotate_left(13) ^ std::hint::black_box(0x9E37_79B9u32)
+pub const AUTH_VALIDITY_SECS: i64 = 180 * 86_400;
+const LEASE_MAC_KEY: &[u8; 32] = b"YueJian2Yuan_OfficeClean_180Days";
+
+pub fn sign_lease_pair(first_ts: i64, max_seen_ts: i64) -> String {
+    let payload = format!("oc-lease-v1:{first_ts}:{max_seen_ts}");
+    blake3::keyed_hash(LEASE_MAC_KEY, payload.as_bytes()).to_hex().to_string()
 }
 
-pub fn org_guard_bounds() -> (u32, u32, u32) {
-    (
-        dec_guard_param(0x2821_3E92, 0x85EB_CA6B),
-        dec_guard_param(0x0F6E_5F8E, 0xC2B2_AE35),
-        dec_guard_param(0xEDC8_1A94, 0x27D4_EB2F),
-    )
+pub fn encode_lease_token(first_ts: i64, max_seen_ts: i64) -> String {
+    format!("{first_ts}:{max_seen_ts}:{}", sign_lease_pair(first_ts, max_seen_ts))
 }
 
-pub fn verify_org_token(v: u32) -> bool {
-    let (b, lo, hi) = org_guard_bounds();
-    let d = v.wrapping_sub(b);
-    d >= lo && d <= hi
+pub fn decode_lease_token(raw: &str) -> Option<(i64, i64)> {
+    let mut parts = raw.trim().splitn(3, ':');
+    let first_ts = parts.next()?.parse::<i64>().ok()?;
+    let max_seen_ts = parts.next()?.parse::<i64>().ok()?;
+    let sig = parts.next()?;
+    if first_ts <= 1_600_000_000 || max_seen_ts < first_ts {
+        return None;
+    }
+    let expected = sign_lease_pair(first_ts, max_seen_ts);
+    (sig.len() == expected.len() && sig.eq_ignore_ascii_case(&expected)).then_some((first_ts, max_seen_ts))
 }
 
+pub fn is_lease_valid_at(first_ts: i64, max_seen_ts: i64, now_ts: i64) -> bool {
+    if first_ts <= 0 {
+        return false;
+    }
+    let eff_now = now_ts.max(max_seen_ts);
+    eff_now >= first_ts && eff_now.saturating_sub(first_ts) <= AUTH_VALIDITY_SECS
+}
+
+fn lease_file_anchors() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(lad) = std::env::var_os("LOCALAPPDATA") {
+        paths.push(PathBuf::from(lad).join("OfficeClean").join(".lease_token"));
+    }
+    let active = resolve_data_dir().0.join(".lease_token");
+    if !paths.contains(&active) {
+        paths.push(active);
+    }
+    paths
+}
+
+fn persist_lease_anchors(first_ts: i64, max_seen_ts: i64) {
+    let tok = encode_lease_token(first_ts, max_seen_ts);
+    #[cfg(target_os = "windows")]
+    {
+        use crate::optimizer::{win_reg, HiveKind, SavedRegVal};
+        let _ = win_reg::write_value(HiveKind::Hkcu, r"Software\OfficeClean", "LeaseToken", &SavedRegVal::Sz(tok.clone()));
+    }
+    for p in lease_file_anchors() {
+        if let Some(par) = p.parent() {
+            let _ = fs::create_dir_all(par);
+        }
+        let _ = fs::write(&p, &tok);
+    }
+}
+
+/// 首次启动起算 180 天有效期核验（解除一切网络环境限制，支持离线/外场/多场景，防删目录重置与系统时间回拨篡改）
 pub fn check_org_permission() -> bool {
-    use std::net::{IpAddr, Ipv4Addr, SocketAddrV4, UdpSocket};
-    let (b, lo, hi) = org_guard_bounds();
-    let probe_live = |s: u32| -> bool {
-        let Ok(sock) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) else { return false };
-        let peer = Ipv4Addr::from(b | (s ^ 1));
-        if sock.connect(SocketAddrV4::new(peer, 65000)).is_err() { return false; }
-        let Ok(local) = sock.local_addr() else { return false };
-        let IpAddr::V4(v4) = local.ip() else { return false };
-        let raw = u32::from(v4);
-        if !verify_org_token(raw) { return false; }
-        let host = raw & 0xFF;
-        let Ok(s2) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) else { return false };
-        s2.connect(SocketAddrV4::new(Ipv4Addr::from(b | (host ^ 1)), 65000)).is_ok()
-            && s2.local_addr().ok().map_or(false, |a| a.ip() == IpAddr::V4(v4))
-    };
-    (lo..=hi).step_by(16).any(&probe_live) || (lo..=hi).filter(|s| (s - lo) % 16 != 0).any(probe_live)
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static CACHE: OnceLock<Mutex<Option<(i64, i64)>>> = OnceLock::new();
+    let now_ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    if now_ts <= 1_600_000_000 {
+        return false;
+    }
+
+    let mtx = CACHE.get_or_init(|| Mutex::new(None));
+    let Ok(mut guard) = mtx.lock() else { return false };
+
+    if let Some((first_ts, ref mut max_ts)) = *guard {
+        if now_ts > *max_ts + 3600 {
+            *max_ts = now_ts;
+            persist_lease_anchors(first_ts, *max_ts);
+        }
+        return is_lease_valid_at(first_ts, *max_ts, now_ts);
+    }
+
+    let mut valid_records: Vec<(i64, i64)> = Vec::new();
+    let mut saw_tampered = false;
+    let mut anchor_count = 0usize;
+
+    #[cfg(target_os = "windows")]
+    {
+        use crate::optimizer::{win_reg, HiveKind, SavedRegVal};
+        if let SavedRegVal::Sz(s) = win_reg::query_value(HiveKind::Hkcu, r"Software\OfficeClean", "LeaseToken") {
+            if !s.trim().is_empty() {
+                anchor_count += 1;
+                match decode_lease_token(&s) {
+                    Some(pair) => valid_records.push(pair),
+                    None => saw_tampered = true,
+                }
+            }
+        }
+    }
+
+    for p in lease_file_anchors() {
+        if let Ok(s) = fs::read_to_string(&p) {
+            if !s.trim().is_empty() {
+                anchor_count += 1;
+                match decode_lease_token(&s) {
+                    Some(pair) => valid_records.push(pair),
+                    None => saw_tampered = true,
+                }
+            }
+        }
+    }
+
+    if valid_records.is_empty() {
+        if saw_tampered {
+            return false;
+        }
+        // 首次启动：初始化 180 天有效期锚点
+        persist_lease_anchors(now_ts, now_ts);
+        *guard = Some((now_ts, now_ts));
+        return true;
+    }
+
+    let first_ts = valid_records.iter().map(|r| r.0).min().unwrap_or(now_ts);
+    let prev_max = valid_records.iter().map(|r| r.1).max().unwrap_or(first_ts);
+    let next_max = prev_max.max(now_ts);
+    if saw_tampered || valid_records.len() < anchor_count || next_max > prev_max + 3600 || valid_records.len() == 1 {
+        persist_lease_anchors(first_ts, next_max);
+    }
+    *guard = Some((first_ts, next_max));
+    is_lease_valid_at(first_ts, next_max, now_ts)
 }
 
 pub fn clean_exe_path() -> String {

@@ -99,7 +99,7 @@ export const App: React.FC = () => {
     setErr(null); setBusy(tag);
     try { await fn(); } catch (e) {
       const msg = String(e);
-      if (msg.includes("请向二院申请权限")) { setAuth("denied"); return; }
+      if (msg.includes("请向粤建二院申请权限")) { setAuth("denied"); return; }
       setErr(`${label}：${msg}`);
     } finally { setBusy(""); }
   };
@@ -167,7 +167,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (auth === "ok" && tab === "advisor" && !advisors.length) {
       api.getStorageAdvisors().then(setAdvisors).catch((e) => {
-        if (String(e).includes("请向二院申请权限")) setAuth("denied");
+        if (String(e).includes("请向粤建二院申请权限")) setAuth("denied");
         else setErr(String(e));
       });
     }
@@ -261,14 +261,14 @@ export const App: React.FC = () => {
             <div className="brand-ico"><Sparkles size={19} /></div>
             <div style={{ textAlign: "left" }}>
               <div style={{ fontWeight: 700, fontSize: 15.5, lineHeight: 1.25 }}>办公清道夫</div>
-              <span className="org-tag">设计院二院专用</span>
+              <span className="org-tag">粤建二院专用</span>
             </div>
           </div>
           <div style={{ width: 48, height: 48, borderRadius: "50%", background: "#fee2e2", color: "#b91c1c", display: "flex", alignItems: "center", justifyContent: "center", marginTop: 4 }}>
             <Lock size={22} />
           </div>
-          <div style={{ fontWeight: 700, fontSize: 18, color: "#0f172a" }}>请向二院申请权限</div>
-          <div className="sub">当前设备未获授权，软件功能已锁定。</div>
+          <div style={{ fontWeight: 700, fontSize: 18, color: "#0f172a" }}>请向粤建二院申请权限</div>
+          <div className="sub">当前设备未获有效授权，软件功能已锁定。</div>
           <button className="btn btn-p" style={{ marginTop: 6 }} onClick={() => void bootApp()}>
             <RefreshCw size={14} /><span>重新验证</span>
           </button>
@@ -284,7 +284,7 @@ export const App: React.FC = () => {
           <div className="brand-ico"><Sparkles size={19} /></div>
           <div>
             <div style={{ fontWeight: 700, fontSize: 15, lineHeight: 1.25 }}>办公清道夫</div>
-            <span className="org-tag">设计院二院专用</span>
+            <span className="org-tag">粤建二院专用</span>
           </div>
         </div>
         <nav className="nav">
@@ -299,10 +299,10 @@ export const App: React.FC = () => {
             const boostCount = (optInfo?.recommendDisableCount ?? 0) + (optInfo?.pendingTweaksCount ?? 0);
             return (
               <button key={k} className={tab === k ? "on" : ""} onClick={() => { setTab(k); if (k === "boost") void refreshOptimizer(); }}>
-                <Icon size={17} /><span>{label}</span>
+                <Icon size={16} /><span className="nav-lbl">{label}</span>
                 {k === "advisor" && (profInfo?.anyOnC || wpsInfo?.shouldAlert) && <span className="badge b-warn" style={{ marginLeft: "auto" }}>待搬迁</span>}
                 {k === "dedup" && wastedDedupBytes > 0 && <span className="badge b-warn" style={{ marginLeft: "auto" }}>{fmtBytes(wastedDedupBytes)}</span>}
-                {k === "boost" && boostCount > 0 && <span className="badge b-warn" style={{ marginLeft: "auto" }}>{boostCount}项可加速</span>}
+                {k === "boost" && boostCount > 0 && <span className="badge b-warn" style={{ marginLeft: "auto" }}>{boostCount}项</span>}
               </button>
             );
           })}
@@ -555,7 +555,7 @@ export const App: React.FC = () => {
                     {profInfo && <span className={`badge ${profInfo.anyOnC ? "b-warn" : "b-safe"}`}>{profInfo.anyOnC ? `C盘待迁共 ${fmtBytes(profInfo.totalCBytes)}（含安全余量需 ${fmtBytes(profInfo.requiredBytes)}）` : "✓ 全部已在非 C 盘"}</span>}
                     {profInfo?.currentUser && <span className="badge b-gray">当前账号：{profInfo.currentUser}（多用户独立隔离 · 免管理员权限）</span>}
                   </div>
-                  <div className="sub">自动按当前登录账号隔离存放到所选盘符的 <b>「{selectedProfDriveObj?.targetRoot ?? `资料备份\\${profInfo?.currentUser || "当前用户"}`}\文档、桌面、下载、图片、收藏夹」</b>；同一台电脑多用户互不覆盖、互不抢占权限，采用「系统位置重定向 + 原C盘透明目录联接」双保险不断链。</div>
+                  <div className="sub">统一存放到所选盘符的 <b>「{selectedProfDriveObj?.targetRoot ?? `资料备份\\${profInfo?.currentUser || "当前用户"}`}\文档、桌面、下载、图片、收藏夹」</b>，同一台电脑多用户互不冲突，微信聊天记录与 CAD 历史记录 100% 不断链。</div>
                 </div>
                 <button className="btn btn-o btn-s" onClick={() => void refreshProfileDirs()} disabled={busy === "prof"}>重新检测状态</button>
               </div>

@@ -132,12 +132,12 @@ export const bindAuthGuard = (cb: () => void) => { onAuthDenied = cb; };
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (!isTauri()) {
     onAuthDenied?.();
-    throw new Error("请向二院申请权限");
+    throw new Error("请向粤建二院申请权限");
   }
   try {
     return await invoke<T>(cmd, args);
   } catch (e) {
-    if (String(e).includes("请向二院申请权限")) onAuthDenied?.();
+    if (String(e).includes("请向粤建二院申请权限")) onAuthDenied?.();
     throw e;
   }
 }
