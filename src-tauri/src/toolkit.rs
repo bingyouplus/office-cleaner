@@ -725,7 +725,7 @@ fn is_core_windows_shell_dll(dll_path: &str, handler_name: &str) -> bool {
     }
     // 保留所有 Windows 系统原生核心 Shell32 / System32 扩展，仅暴露出第三方（或显卡/网盘注入）扩展防误关系统功能
     let is_sys_dir = low.contains(r"\windows\system32\") || low.contains(r"\windows\syswow64\") || low.starts_with("%systemroot%\\system32");
-    let is_3rd_gpu = low.contains("nvui") || low.contains("nvshext") || low.contains("igfx") || low.contains("atieclxx") || low.contains("ace");
+    let is_3rd_gpu = low.contains("nvui") || low.contains("nvshext") || low.contains("igfx") || low.contains("atieclxx");
     is_sys_dir && !is_3rd_gpu
 }
 
@@ -1091,17 +1091,22 @@ fn strip_numbered_copy_stem(stem: &str) -> Option<&str> {
 }
 
 fn same_file_blake3(a: &Path, b: &Path) -> bool {
-    let hash_f = |p: &Path| -> Option<blake3::Hash> {
-        let bytes = fs::read(p).ok()?;
-        Some(blake3::hash(&bytes))
-    };
+    use std::io::Read;
     let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) else { return false };
-    if ma.len() == 0 || ma.len() != mb.len() || ma.len() > 256 * 1024 * 1024 {
+    if ma.len() == 0 || ma.len() != mb.len() {
         return false;
     }
-    match (hash_f(a), hash_f(b)) {
-        (Some(ha), Some(hb)) => ha == hb,
-        _ => false,
+    let (Ok(mut fa), Ok(mut fb)) = (fs::File::open(a), fs::File::open(b)) else { return false };
+    let mut ba = vec![0u8; 65536];
+    let mut bb = vec![0u8; 65536];
+    loop {
+        let na = match fa.read(&mut ba) { Ok(n) => n, Err(_) => return false };
+        if na == 0 {
+            return matches!(fb.read(&mut bb[..1]), Ok(0));
+        }
+        if fb.read_exact(&mut bb[..na]).is_err() || ba[..na] != bb[..na] {
+            return false;
+        }
     }
 }
 
@@ -1110,10 +1115,12 @@ struct ChatScanInternal {
     files_by_bucket: HashMap<String, Vec<(PathBuf, u64)>>,
 }
 
-fn collect_chat_storage_internal(min_age_days: u32) -> ChatScanInternal {
-    let roots = discover_chat_roots();
-    let cfg = load_config();
-    let excluded = parse_excluded(&cfg.excluded_paths);
+fn collect_chat_storage_for_roots(
+    roots: &[(&'static str, PathBuf)],
+    min_age_days: u32,
+    excluded_raw: &[String],
+) -> ChatScanInternal {
+    let excluded = parse_excluded(excluded_raw);
     let now_secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let age_cutoff_secs = (min_age_days as u64).saturating_mul(86_400);
 
@@ -1130,7 +1137,7 @@ fn collect_chat_storage_internal(min_age_days: u32) -> ChatScanInternal {
         let mut b_dup: Vec<(PathBuf, u64)> = Vec::new();
         let (mut prot_bytes, mut prot_cnt) = (0u64, 0usize);
 
-        for e in WalkDir::new(root).max_depth(8).follow_links(false).into_iter().filter_entry(|e| !is_excluded(e.path(), &excluded)).flatten() {
+        for e in WalkDir::new(root).max_depth(14).follow_links(false).into_iter().filter_entry(|e| !is_excluded(e.path(), &excluded)).flatten() {
             if !e.file_type().is_file() { continue; }
             let Ok(m) = e.metadata() else { continue };
             if m.len() == 0 || is_reparse_or_dehydrated(&m) { continue; }
@@ -1247,6 +1254,12 @@ fn collect_chat_storage_internal(min_age_days: u32) -> ChatScanInternal {
         },
         files_by_bucket,
     }
+}
+
+fn collect_chat_storage_internal(min_age_days: u32) -> ChatScanInternal {
+    let roots = discover_chat_roots();
+    let cfg = load_config();
+    collect_chat_storage_for_roots(&roots, min_age_days, &cfg.excluded_paths)
 }
 
 pub fn scan_chat_storage(min_age_days: u32) -> ChatStorageOverview {
@@ -1377,6 +1390,125 @@ mod tests {
             }
             drop(_held_handle);
             let _ = fs::remove_file(&tmp);
+        }
+    }
+
+    #[test]
+    fn test_full_v081_live_office_simulation_chat_context_menu_unlock_and_aid() {
+        // 仿真场景 A：微信/企微真实目录树透视（验证 Msg/*.db 锁死 + 同名同内容 (1) 检出 + 带 (1) 但无原件/不同内容的唯一文件 100% 保护！）
+        let sim_root = std::env::temp_dir().join(format!("oc_sim_wx_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&sim_root);
+        let wx_dir = sim_root.join("WeChat Files");
+        let msg_dir = wx_dir.join("wxid_sim").join("Msg").join("Multi");
+        let sns_dir = wx_dir.join("wxid_sim").join("FileStorage").join("Sns").join("Cache").join("2026-01");
+        let file_dir = wx_dir.join("wxid_sim").join("FileStorage").join("File").join("2026-03");
+        fs::create_dir_all(&msg_dir).unwrap();
+        fs::create_dir_all(&sns_dir).unwrap();
+        fs::create_dir_all(&file_dir).unwrap();
+
+        fs::write(msg_dir.join("MSG0.db"), vec![0xAAu8; 40_000]).unwrap();
+        fs::write(sns_dir.join("moments_thumb.jpg"), vec![0xBBu8; 15_000]).unwrap();
+        // 真正重复接收的合同.pdf 与 合同(1).pdf（大于 64KB 跨多块验证流式 read_exact 比对）
+        let contract_bytes = vec![0xCCu8; 150_000];
+        fs::write(file_dir.join("桥梁施工合同.pdf"), &contract_bytes).unwrap();
+        fs::write(file_dir.join("桥梁施工合同(1).pdf"), &contract_bytes).unwrap();
+        // 名字虽带 (1) 但内容不同（或对方发来时原名就带括号）的唯一图纸 —— 严禁误判为重复件！
+        fs::write(file_dir.join("变更通知单.pdf"), vec![0x11u8; 150_000]).unwrap();
+        fs::write(file_dir.join("变更通知单(1).pdf"), vec![0x22u8; 150_000]).unwrap();
+        fs::write(file_dir.join("独立纪要(1).docx"), vec![0x33u8; 25_000]).unwrap();
+
+        let chat_sim = collect_chat_storage_for_roots(&[("微信 (WeChat)", wx_dir.clone())], 0, &[]);
+        assert_eq!(chat_sim.overview.cleanable_bytes, 15_000 + 150_000);
+        // 保护区必须包含：MSG0.db (40KB) + 桥梁施工合同.pdf 原件 (150KB) + 变更通知单.pdf (150KB) + 变更通知单(1).pdf (150KB) + 独立纪要(1).docx (25KB)
+        assert_eq!(chat_sim.overview.protected_bytes, 40_000 + 150_000 + 150_000 + 150_000 + 25_000);
+        let dup_files = &chat_sim.files_by_bucket["chat_0_dup_recv"];
+        assert_eq!(dup_files.len(), 1);
+        assert!(dup_files[0].0.ends_with("桥梁施工合同(1).pdf"));
+        let _ = fs::remove_dir_all(&sim_root);
+
+        // 仿真场景 B（仅 Windows 64位实机）：跨进程真实文件占用 -> 重命名失败 -> rstrtmgr.dll 文件夹穿透揪出子进程 -> 一键解锁 -> 重命名立刻成功！
+        #[cfg(target_os = "windows")]
+        {
+            let lock_dir = std::env::temp_dir().join(format!("oc_sim_lockdir_{}", std::process::id()));
+            let _ = fs::remove_dir_all(&lock_dir);
+            fs::create_dir_all(&lock_dir).unwrap();
+            let locked_dwg = lock_dir.join("总平面施工图.dwg");
+            fs::write(&locked_dwg, b"CAD_DRAWING_DATA_V1").unwrap();
+
+            let ps_script = format!(
+                "$f = [System.IO.File]::Open('{}', 'Open', 'ReadWrite', 'None'); Start-Sleep -Seconds 25",
+                locked_dwg.display()
+            );
+            let mut child = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &ps_script])
+                .creation_flags(0x0800_0000)
+                .spawn()
+                .expect("启动模拟占用子进程失败");
+            let child_pid = child.id();
+
+            // 等待子进程真正锁死文件句柄（确认此时重命名因 OS Error 32 失败）
+            let renamed_dwg = lock_dir.join("总平面施工图_已归档.dwg");
+            let mut locked_confirmed = false;
+            for _ in 0..30 {
+                std::thread::sleep(Duration::from_millis(150));
+                if fs::rename(&locked_dwg, &renamed_dwg).is_err() {
+                    locked_confirmed = true;
+                    break;
+                }
+            }
+            assert!(locked_confirmed, "模拟子进程应成功独占锁定文件阻止重命名");
+
+            // 传入【父文件夹】路径检测：验证目录穿透 + rstrtmgr.dll 精准揪出该独立子进程 PID！
+            let lock_rep = inspect_file_locks(&lock_dir.to_string_lossy()).unwrap();
+            assert!(
+                lock_rep.processes.iter().any(|p| p.pid == child_pid),
+                "Restart Manager 必须精准定位锁住目录内文件的子进程 PID {child_pid}, 实际检出: {:?}",
+                lock_rep.processes.iter().map(|p| (p.pid, &p.name)).collect::<Vec<_>>()
+            );
+
+            // 调用真实一键解锁接口结束子进程占用，验证解锁后立即可以成功重命名！
+            let after_unlock = unlock_file_processes(&lock_dir.to_string_lossy(), &[child_pid]).unwrap();
+            let _ = child.wait();
+            assert!(!after_unlock.processes.iter().any(|p| p.pid == child_pid));
+            fs::rename(&locked_dwg, &renamed_dwg).expect("一键释放进程句柄后，原本报错的文件重命名必须立即 100% 成功！");
+            let _ = fs::remove_dir_all(&lock_dir);
+
+            // 仿真场景 C：真实 HKCU 注册表模拟第三方臃肿右键扩展 -> 扫描检出 -> 免提权无损停用 -> 快照一键恢复原状！
+            let test_clsid = "{88888888-AAAA-BBBB-CCCC-999999999999}";
+            let cm_handler_key = r"Software\Classes\*\shellex\ContextMenuHandlers\OcSimYunShell";
+            let clsid_key = format!(r"Software\Classes\CLSID\{test_clsid}");
+            let inproc_key = format!(r"{clsid_key}\InprocServer32");
+
+            win_reg::write_value(HiveKind::Hkcu, cm_handler_key, "", &SavedRegVal::Sz(test_clsid.into())).unwrap();
+            win_reg::write_value(HiveKind::Hkcu, &clsid_key, "", &SavedRegVal::Sz("Simulated Cloud Shell Ext".into())).unwrap();
+            win_reg::write_value(HiveKind::Hkcu, &inproc_key, "", &SavedRegVal::Sz(r"D:\BaiduNetdisk\YunShellExt64.dll".into())).unwrap();
+
+            let ov1 = get_context_menu_overview();
+            let hit1 = ov1.items.iter().find(|x| x.clsid == test_clsid).expect("应扫描发现模拟注入的第三方右键扩展");
+            assert!(hit1.enabled && hit1.advice == "recommend_disable");
+
+            let ov2 = set_context_menu_enabled(test_clsid, false).unwrap();
+            let hit2 = ov2.items.iter().find(|x| x.clsid == test_clsid).unwrap();
+            assert!(!hit2.enabled && ov2.has_backup, "免提权停用后状态必须变为已停用且生成回滚快照");
+
+            let ov3 = restore_context_menus().unwrap();
+            let hit3 = ov3.items.iter().find(|x| x.clsid == test_clsid).unwrap();
+            assert!(hit3.enabled && !ov3.has_backup, "一键恢复原状后右键扩展必须重新启用且清空临时快照");
+
+            unsafe {
+                for sk in [inproc_key.as_str(), clsid_key.as_str(), cm_handler_key] {
+                    let w = win_reg::to_wide(sk);
+                    let _ = win_reg::RegDeleteKeyW(win_reg::hive_handle(HiveKind::Hkcu), w.as_ptr());
+                }
+            }
+
+            // 仿真场景 D：真实执行急救箱 DNS 刷新 + 大文件夹排行榜 + 旧版本扫描全流程无崩溃
+            let dns_res = execute_first_aid("flush_dns").unwrap();
+            assert!(dns_res.success);
+            let heavy = scan_c_heavy_folders(10);
+            assert!(heavy.windows(2).all(|w| w[0].size_bytes >= w[1].size_bytes));
+            let _ = scan_app_remnants();
+            let _ = crate::optimizer::get_optimizer_overview();
         }
     }
 }

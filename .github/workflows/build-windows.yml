@@ -38,6 +38,9 @@ jobs:
       - name: Build Tauri Windows Release (Single EXE + NSIS Setup)
         run: powershell -ExecutionPolicy Bypass -File .\scripts\build-windows-release.ps1
 
+      - name: Live Smoke Test Compiled OfficeClean.exe (CLI + GUI + 180d Lease)
+        run: powershell -ExecutionPolicy Bypass -File .\scripts\smoke-test-windows-exe.ps1
+
       - name: Upload Release Artifacts
         uses: actions/upload-artifact@v4
         with:
