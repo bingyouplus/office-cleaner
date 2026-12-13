@@ -1,4 +1,5 @@
 pub mod dedup;
+pub mod deepcare;
 pub mod engine;
 pub mod models;
 pub mod optimizer;
@@ -224,6 +225,39 @@ async fn clean_chat_storage(bucket_ids: Vec<String>, min_age_days: u32) -> Resul
     bg(move || toolkit::clean_chat_storage(&bucket_ids, min_age_days)).await?
 }
 
+#[tauri::command]
+async fn get_system_giants() -> Result<SystemGiantsOverview, String> {
+    bg(deepcare::get_system_giants).await
+}
+#[tauri::command]
+async fn set_hibernation_mode(mode: String) -> Result<SimpleCleanResult, String> {
+    bg(move || deepcare::set_hibernation_mode(&mode)).await?
+}
+#[tauri::command]
+async fn clean_windows_update_cache() -> Result<SimpleCleanResult, String> {
+    bg(deepcare::clean_windows_update_cache).await?
+}
+#[tauri::command]
+async fn get_font_fix_overview() -> Result<FontFixOverview, String> {
+    bg(deepcare::get_font_fix_overview).await
+}
+#[tauri::command]
+async fn rebuild_font_cache() -> Result<SimpleCleanResult, String> {
+    bg(deepcare::rebuild_font_cache).await?
+}
+#[tauri::command]
+async fn clean_duplicate_fonts(paths: Vec<String>) -> Result<SimpleCleanResult, String> {
+    bg(move || deepcare::clean_duplicate_fonts(&paths)).await?
+}
+#[tauri::command]
+async fn get_workstation_health() -> Result<WorkstationHealthOverview, String> {
+    bg(deepcare::get_workstation_health).await
+}
+#[tauri::command]
+async fn kill_zombie_processes(pids: Vec<u32>) -> Result<SimpleCleanResult, String> {
+    bg(move || deepcare::kill_zombie_processes(&pids)).await?
+}
+
 pub fn run_silent_scheduled_clean() {
     if !system::check_org_permission() { return; }
     engine::run_headless_scheduled_clean();
@@ -252,6 +286,9 @@ pub fn run() {
             scan_heavy_folders, get_context_menus, set_context_menu_state,
             apply_recommended_context_menus, restore_context_menus, run_first_aid,
             scan_chat_storage, clean_chat_storage,
+            get_system_giants, set_hibernation_mode, clean_windows_update_cache,
+            get_font_fix_overview, rebuild_font_cache, clean_duplicate_fonts,
+            get_workstation_health, kill_zombie_processes,
         ])
         .run(tauri::generate_context!())
         .expect("启动 OfficeClean 失败");

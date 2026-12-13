@@ -1244,7 +1244,7 @@ fn discover_chat_roots() -> Vec<(&'static str, PathBuf)> {
     out
 }
 
-fn strip_numbered_copy_stem(stem: &str) -> Option<&str> {
+pub(crate) fn strip_numbered_copy_stem(stem: &str) -> Option<&str> {
     if !has_numbered_copy_suffix(stem) {
         return None;
     }
@@ -1254,7 +1254,7 @@ fn strip_numbered_copy_stem(stem: &str) -> Option<&str> {
         .filter(|b| !b.is_empty())
 }
 
-fn same_file_blake3(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file_blake3(a: &Path, b: &Path) -> bool {
     use std::io::Read;
     let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) else { return false };
     if ma.len() == 0 || ma.len() != mb.len() {

@@ -384,6 +384,103 @@ pub struct SimpleCleanResult {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemGiantsOverview {
+    pub is_elevated: bool,
+    pub has_battery: bool,
+    pub device_kind_label: String,
+    pub total_ram_bytes: u64,
+    pub hiber_enabled: bool,
+    pub hiber_mode: String,
+    pub hiber_mode_label: String,
+    pub hiberfil_bytes: u64,
+    pub est_save_reduced_bytes: u64,
+    pub est_save_off_bytes: u64,
+    pub pagefile_bytes: u64,
+    pub win_update_cache_bytes: u64,
+    pub win_update_file_count: usize,
+    pub win_update_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateFontItem {
+    pub path: String,
+    pub file_name: String,
+    pub primary_path: String,
+    pub size_bytes: u64,
+    pub modified_ts: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FontFixOverview {
+    pub system_font_count: usize,
+    pub user_font_count: usize,
+    pub font_cache_bytes: u64,
+    pub font_cache_files: usize,
+    pub duplicate_fonts: Vec<DuplicateFontItem>,
+    pub duplicate_total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskHealthItem {
+    pub name: String,
+    pub media_type: String,
+    pub size_bytes: u64,
+    pub health_level: String,
+    pub status_label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZombieProcessItem {
+    pub pid: u32,
+    pub name: String,
+    pub role_label: String,
+    pub memory_bytes: u64,
+    pub running_mins: u64,
+    pub exe_path: String,
+    pub reason: String,
+    pub default_checked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrashEventItem {
+    pub timestamp_ts: i64,
+    pub time_str: String,
+    pub app_label: String,
+    pub fault_module: String,
+    pub event_kind: String,
+    pub diagnosis: String,
+    pub report_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkstationHealthOverview {
+    pub uptime_secs: u64,
+    pub uptime_label: String,
+    pub uptime_level: String,
+    pub uptime_advice: String,
+    pub total_mem_bytes: u64,
+    pub used_mem_bytes: u64,
+    pub mem_used_percent: f64,
+    pub mem_level: String,
+    pub mem_advice: String,
+    pub c_free_bytes: u64,
+    pub c_total_bytes: u64,
+    pub c_level: String,
+    pub c_advice: String,
+    pub disks: Vec<DiskHealthItem>,
+    pub zombies: Vec<ZombieProcessItem>,
+    pub zombie_total_mem_bytes: u64,
+    pub recent_crashes: Vec<CrashEventItem>,
+}
+
 pub fn resolve_data_dir() -> (PathBuf, bool) {
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
         if dir.join("portable.flag").exists() {

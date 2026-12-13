@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
-  AlertTriangle, ArrowRightLeft, CalendarClock, CheckCircle2, ChevronDown, ChevronUp,
+  Activity, AlertTriangle, ArrowRightLeft, CalendarClock, CheckCircle2, ChevronDown, ChevronUp,
   Files, FolderOpen, HardDrive, History, Lock, Plus, RefreshCw, RotateCcw, Search, ShieldCheck, Sparkles, Trash2, Wrench, Zap,
 } from "lucide-react";
 import {
@@ -8,13 +8,15 @@ import {
   resolveDedupGroupType, RISKS, TRIGGER_LABELS, WEEKDAYS,
   type AppConfig, type AppRemnantItem, type ChatStorageOverview, type CleanReport, type CleanRule,
   type ContextMenuOverview, type DedupConfig, type DedupOverview, type DedupReport, type DedupTypeKey,
-  type DiskSpaceInfo, type FileLockReport, type HeavyFolderItem, type LargeFileEntry,
+  type DiskSpaceInfo, type FileLockReport, type FontFixOverview, type HeavyFolderItem, type LargeFileEntry,
   type OfficeStorageAdvisorItem, type OptimizerOverview, type RuleCategory, type RuleScanResult, type ScanSummary,
-  type ScheduleConfig, type ScheduleStatus, type StartupAdvice, type UserFoldersOverview, type WpsRelocationOverview,
+  type ScheduleConfig, type ScheduleStatus, type StartupAdvice, type SystemGiantsOverview,
+  type UserFoldersOverview, type WorkstationHealthOverview, type WpsRelocationOverview,
 } from "./core";
 
-type Tab = "clean" | "schedule" | "advisor" | "dedup" | "boost" | "toolkit" | "history";
+type Tab = "clean" | "schedule" | "advisor" | "dedup" | "boost" | "toolkit" | "deepcare" | "history";
 type ToolSubTab = "lock" | "chat_remnant" | "folders" | "menu_aid";
+type DeepSubTab = "giant" | "font" | "health";
 
 const isUnderExclusions = (path: string, excludedPaths: string[] | undefined): boolean => {
   if (!excludedPaths?.length) return false;
@@ -101,6 +103,13 @@ export const App: React.FC = () => {
   const [remnantSel, setRemnantSel] = useState<Set<string>>(new Set());
   const [heavyFolders, setHeavyFolders] = useState<HeavyFolderItem[] | null>(null);
   const [cmInfo, setCmInfo] = useState<ContextMenuOverview | null>(null);
+  const [deepSub, setDeepSub] = useState<DeepSubTab>("giant");
+  const [deepMsg, setDeepMsg] = useState<string | null>(null);
+  const [giantsInfo, setGiantsInfo] = useState<SystemGiantsOverview | null>(null);
+  const [fontInfo, setFontInfo] = useState<FontFixOverview | null>(null);
+  const [fontSel, setFontSel] = useState<Set<string>>(new Set());
+  const [healthInfo, setHealthInfo] = useState<WorkstationHealthOverview | null>(null);
+  const [zombieSel, setZombieSel] = useState<Set<number>>(new Set());
   const [dismissed, setDismissed] = useState<{ prof?: boolean; wps?: boolean; dedup?: boolean }>({});
 
   const [advisors, setAdvisors] = useState<OfficeStorageAdvisorItem[]>([]);
@@ -143,6 +152,19 @@ export const App: React.FC = () => {
   const refreshOptimizer = async () => {
     const st = await api.getOptimizerState();
     if (st) setOptInfo(st);
+  };
+  const loadDeepSub = async (sub: DeepSubTab) => {
+    if (sub === "giant") {
+      setGiantsInfo(await api.getSystemGiants());
+    } else if (sub === "font") {
+      const f = await api.getFontFixOverview();
+      setFontInfo(f);
+      setFontSel(new Set(f.duplicateFonts.map((d) => d.path)));
+    } else {
+      const h = await api.getWorkstationHealth();
+      setHealthInfo(h);
+      setZombieSel(new Set(h.zombies.filter((z) => z.defaultChecked).map((z) => z.pid)));
+    }
   };
 
   const bootApp = async () => {
@@ -188,7 +210,7 @@ export const App: React.FC = () => {
     }
   }, [auth, tab, advisors.length]);
 
-  const toggleSet = (setter: React.Dispatch<React.SetStateAction<Set<string>>>, id: string) =>
+  const toggleSet = <T,>(setter: React.Dispatch<React.SetStateAction<Set<T>>>, id: T) =>
     setter((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n; });
 
   const addDedupDirs = (dirs: string[]) => {
@@ -310,6 +332,7 @@ export const App: React.FC = () => {
             ["dedup", Files, "闲时文件查重"],
             ["boost", Zap, "开机与性能优化"],
             ["toolkit", Wrench, "办公急救与深清"],
+            ["deepcare", Activity, "深度瘦身与体检"],
             ["history", History, "清理日志与白名单"],
           ] as const).map(([k, Icon, label]) => {
             const boostCount = (optInfo?.recommendDisableCount ?? 0) + (optInfo?.pendingTweaksCount ?? 0);
@@ -318,6 +341,7 @@ export const App: React.FC = () => {
                 setTab(k);
                 if (k === "boost") void refreshOptimizer();
                 if (k === "toolkit" && toolSub === "menu_aid" && !cmInfo) void api.getContextMenus().then(setCmInfo).catch(() => {});
+                if (k === "deepcare") void runAct("deepInit", "加载深度体检信息失败", () => loadDeepSub(deepSub));
               }}>
                 <Icon size={16} /><span className="nav-lbl">{label}</span>
                 {k === "advisor" && (profInfo?.anyOnC || wpsInfo?.shouldAlert) && <span className="badge b-warn" style={{ marginLeft: "auto" }}>待搬迁</span>}
@@ -1786,6 +1810,469 @@ export const App: React.FC = () => {
                         </div>
                       );
                     })
+                  )}
+                </section>
+              </>
+            )}
+          </>
+        )}
+
+        {tab === "deepcare" && (
+          <>
+            <div className="sub-tabs">
+              {([
+                ["giant", "🐘 C盘隐形巨兽瘦身"],
+                ["font", "🔤 启动卡字体与乱码修复"],
+                ["health", "🩺 长期开机体检与僵尸进程"],
+              ] as const).map(([k, lbl]) => (
+                <button
+                  key={k}
+                  className={deepSub === k ? "on" : ""}
+                  onClick={() => {
+                    setDeepSub(k);
+                    setDeepMsg(null);
+                    void runAct("deepSwitch", "读取模块状态失败", () => loadDeepSub(k));
+                  }}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+
+            {deepMsg && <div className="banner bn-ok"><CheckCircle2 size={17} /><span>{deepMsg}</span></div>}
+
+            {deepSub === "giant" && (
+              <>
+                <div className="banner bn-info" style={{ alignItems: "flex-start" }}>
+                  <div>
+                    <b>💡 解决什么问题：</b>
+                    <span>很多办公电脑清完常规垃圾、搬走桌面和微信后，C 盘依然莫名少了十几到二十多 GB。元凶往往是系统开机即预先划走的<b>隐藏休眠文件 (hiberfil.sys)</b> 与积压的 <b>Windows 自动更新旧补丁安装包</b>。本页可帮长期开机的办公机安全收回这部分被白白占用的 C 盘大空间。</span>
+                  </div>
+                </div>
+
+                <section className="card col">
+                  <div className="row-sb">
+                    <div style={{ flex: 1, minWidth: 260 }}>
+                      <div className="row">
+                        <HardDrive size={17} color="#2563eb" />
+                        <b style={{ fontSize: 15.5 }}>系统休眠预留文件 (C:\hiberfil.sys) 智能分级瘦身</b>
+                        {giantsInfo && (
+                          <span className={`badge ${giantsInfo.hasBattery ? "b-warn" : "b-safe"}`}>
+                            硬件识别：{giantsInfo.deviceKindLabel}
+                          </span>
+                        )}
+                      </div>
+                      <div className="sub" style={{ marginTop: 4 }}>
+                        <b>问题说明：</b>不管电脑是否长期开机不关，Windows 默认都会在 C 盘硬占约物理内存 40%～75% 的空间存放休眠文件（32G 内存约占 13～24 GB）。对于插电长期开机的台式机，该文件平时完全闲置无用；精简或关闭后<b>无需重启即刻释放空间，对正在画图的 CAD/WPS、锁屏、睡眠 0 影响</b>。
+                      </div>
+                    </div>
+                    <button
+                      className="btn btn-o btn-s"
+                      disabled={busy !== ""}
+                      onClick={() => void runAct("giantLoad", "刷新状态失败", async () => { setGiantsInfo(await api.getSystemGiants()); })}
+                    >
+                      <RefreshCw size={13} className={busy === "giantLoad" ? "spin" : ""} /><span>刷新检测</span>
+                    </button>
+                  </div>
+
+                  {!giantsInfo ? (
+                    <div className="xs">正在检测本机电源架构与系统盘预留文件体积…</div>
+                  ) : (
+                    <>
+                      {giantsInfo.hasBattery && (
+                        <div className="banner bn-warn">
+                          <AlertTriangle size={17} />
+                          <span>检测到当前设备为<b>带电池的笔记本电脑</b>：建议保留休眠或仅选【稳妥精简模式】，防止外出未插电耗尽电量时丢失未保存的图纸文档。</span>
+                        </div>
+                      )}
+
+                      <div className="item-box col" style={{ background: "#fff" }}>
+                        <div className="row-sb">
+                          <div className="row">
+                            <b>当前休眠文件占用：{fmtBytes(giantsInfo.hiberfilBytes)}</b>
+                            <span className={`badge ${giantsInfo.hiberMode === "off" ? "b-safe" : giantsInfo.hiberMode === "reduced" ? "b-gray" : "b-warn"}`}>
+                              {giantsInfo.hiberModeLabel}
+                            </span>
+                            <span className="xs">本机物理内存：{fmtBytes(giantsInfo.totalRamBytes)}</span>
+                          </div>
+                        </div>
+
+                        <div className="row" style={{ marginTop: 6 }}>
+                          <button
+                            className="btn btn-o"
+                            disabled={busy !== "" || giantsInfo.hiberMode === "reduced"}
+                            onClick={() => void runAct("hiberRed", "设置精简休眠失败", async () => {
+                              const res = await api.setHibernationMode("reduced");
+                              setDeepMsg(res.message);
+                              setGiantsInfo(await api.getSystemGiants());
+                              await syncDiskAndHist();
+                            })}
+                          >
+                            <span>稳妥精简模式（保留快速启动{giantsInfo.estSaveReducedBytes > 0 ? ` · 约省 ${fmtBytes(giantsInfo.estSaveReducedBytes)}` : ""}）</span>
+                          </button>
+
+                          <button
+                            className={giantsInfo.hasBattery ? "btn btn-o" : "btn btn-p"}
+                            disabled={busy !== "" || giantsInfo.hiberMode === "off"}
+                            onClick={() => void runAct("hiberOff", "关闭系统休眠失败", async () => {
+                              const res = await api.setHibernationMode("off");
+                              setDeepMsg(res.message);
+                              setGiantsInfo(await api.getSystemGiants());
+                              await syncDiskAndHist();
+                            })}
+                          >
+                            <Zap size={14} />
+                            <span>
+                              {giantsInfo.hasBattery ? "彻底关闭休眠（笔记本谨慎）" : "台式机彻底关闭休眠（推荐"}
+                              {!giantsInfo.hasBattery && (giantsInfo.estSaveOffBytes > 0 ? ` · 立省 ${fmtBytes(giantsInfo.estSaveOffBytes)}）` : "）")}
+                            </span>
+                          </button>
+
+                          {giantsInfo.hiberMode !== "full" && (
+                            <button
+                              className="btn btn-o btn-s"
+                              disabled={busy !== ""}
+                              onClick={() => void runAct("hiberFull", "恢复默认休眠失败", async () => {
+                                const res = await api.setHibernationMode("full");
+                                setDeepMsg(res.message);
+                                setGiantsInfo(await api.getSystemGiants());
+                                await syncDiskAndHist();
+                              })}
+                            >
+                              <RotateCcw size={13} /><span>恢复系统默认休眠</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="item-box row-sb" style={{ background: "#f0fdf4", borderColor: "#bbf7d0" }}>
+                        <div>
+                          <div className="row">
+                            <b>系统虚拟内存交换文件 (C:\pagefile.sys)</b>
+                            <span className="badge b-safe">🔒 已底层锁定保护 · 当前 {fmtBytes(giantsInfo.pagefileBytes)}</span>
+                          </div>
+                          <div className="xs" style={{ color: "#166534", marginTop: 2 }}>
+                            🛡️ 安全说明：虚拟内存不同于休眠文件，它是长期开机同时打开多张大型 CAD / BIM 图纸防内存溢出闪退的安全垫，本软件底层硬编码严禁关闭或删除。
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </section>
+
+                <section className="card col">
+                  <div className="row-sb">
+                    <div style={{ flex: 1, minWidth: 260 }}>
+                      <div className="row">
+                        <b style={{ fontSize: 15.5 }}>Windows 系统自动更新积压补丁安装包清理</b>
+                        <span className="badge b-safe">不影响已安装的系统安全补丁</span>
+                      </div>
+                      <div className="sub" style={{ marginTop: 4 }}>
+                        <b>问题说明：</b>解决 Windows 后台自动下载系统更新或补丁升级完成后，遗留在 <code>SoftwareDistribution\Download</code> 与传递优化目录中的数 GB 旧安装包长期不释放占满 C 盘的问题。
+                      </div>
+                    </div>
+                    <button
+                      className="btn btn-p"
+                      disabled={busy !== "" || !giantsInfo || (giantsInfo.winUpdateCacheBytes === 0 && giantsInfo.winUpdateFileCount === 0)}
+                      onClick={() => void runAct("wuClean", "清理更新残留失败", async () => {
+                        const res = await api.cleanWindowsUpdateCache();
+                        setDeepMsg(`${res.message}，释放 ${fmtBytes(res.freedBytes)}！`);
+                        setGiantsInfo(await api.getSystemGiants());
+                        await syncDiskAndHist();
+                      })}
+                    >
+                      <Trash2 size={14} />
+                      <span>{busy === "wuClean" ? "正在安全清理..." : "一键清理更新积压缓存"}</span>
+                    </button>
+                  </div>
+
+                  {giantsInfo && (
+                    <div className="item-box row-sb" style={{ background: "#fff" }}>
+                      <div>
+                        <div className="row">
+                          <b>检测到已下载的更新缓存残留：{fmtBytes(giantsInfo.winUpdateCacheBytes)}</b>
+                          <span className="badge b-gray">{giantsInfo.winUpdateFileCount} 个缓存文件</span>
+                        </div>
+                        {giantsInfo.winUpdatePaths.length > 0 && (
+                          <div className="mono" style={{ marginTop: 3 }}>{giantsInfo.winUpdatePaths.join(" ； ")}</div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </section>
+              </>
+            )}
+
+            {deepSub === "font" && (
+              <>
+                <div className="banner bn-info" style={{ alignItems: "flex-start" }}>
+                  <div>
+                    <b>💡 解决什么问题：</b>
+                    <span>设计院电脑长期打开各地发来的图纸与标书，容易积累上千款字体导致系统字体索引缓存膨胀损坏，表现为 <b>CAD、WPS、Word 打开时卡在「正在加载字体…」几十秒假死</b>；此外用户目录重复安装的 <code>_0 / _1</code> 同名字体副本易引发钢筋符号、公文标题乱码变问号。</span>
+                  </div>
+                </div>
+
+                <section className="card col">
+                  <div className="row-sb">
+                    <div style={{ flex: 1, minWidth: 260 }}>
+                      <div className="row">
+                        <b style={{ fontSize: 15.5 }}>Windows 字体索引缓存 (FontCache / FNTCACHE.DAT) 一键无损重建</b>
+                        <span className="badge b-safe">🔒 100% 不删除任何已安装字体</span>
+                      </div>
+                      <div className="sub" style={{ marginTop: 4 }}>
+                        <b>修复原理：</b>平滑重启 Windows 字体缓存服务并清空膨胀损坏的旧索引缓存，让系统自动重新建立干净紧凑的字体目录索引，彻底消除办公与制图软件启动读字体卡顿。
+                      </div>
+                    </div>
+                    <div className="row">
+                      <button className="btn btn-o btn-s" disabled={busy !== ""} onClick={() => void runAct("fontLoad", "读取字体状态失败", () => loadDeepSub("font"))}>
+                        <RefreshCw size={13} className={busy === "fontLoad" ? "spin" : ""} /><span>刷新</span>
+                      </button>
+                      <button
+                        className="btn btn-p"
+                        disabled={busy !== ""}
+                        onClick={() => void runAct("fontRebuild", "重建字体缓存失败", async () => {
+                          const res = await api.rebuildFontCache();
+                          setDeepMsg(res.message);
+                          await loadDeepSub("font");
+                        })}
+                      >
+                        <Wrench size={14} /><span>{busy === "fontRebuild" ? "正在重建索引..." : "一键重建字体缓存"}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {fontInfo && (
+                    <div className="item-box row-sb" style={{ background: "#fff" }}>
+                      <div className="row">
+                        <span>系统核心字体库：<b>{fontInfo.systemFontCount} 款</b> <span className="badge b-safe">只读锁定保护</span></span>
+                        <span>当前用户安装字体：<b>{fontInfo.userFontCount} 款</b></span>
+                        <span>当前字体索引缓存体积：<b>{fmtBytes(fontInfo.fontCacheBytes)}</b>（{fontInfo.fontCacheFiles} 个缓存库文件）</span>
+                      </div>
+                    </div>
+                  )}
+                </section>
+
+                <section className="card col">
+                  <div className="row-sb">
+                    <div style={{ flex: 1, minWidth: 260 }}>
+                      <div className="row">
+                        <b style={{ fontSize: 15.5 }}>用户目录重复安装的冲突副本字体 (_0.ttf / _1.ttf / (1).ttf) 专清</b>
+                        <span className="badge b-safe">BLAKE3 逐字节核验 · 仅清冗余副本</span>
+                      </div>
+                      <div className="sub" style={{ marginTop: 4 }}>
+                        <b>问题说明：</b>多次双击安装同一套 CAD 或公文字体包时，Windows 会在用户目录生成带 <code>_0、_1</code> 后缀的重复字体文件，既拖慢软件字体下拉列表加载又易引发渲染冲突。本功能严格保护 <code>C:\Windows\Fonts</code> 系统字体库不动，仅清理内容完全一致的多余副本并移入回收站。
+                      </div>
+                    </div>
+                  </div>
+
+                  {!fontInfo ? (
+                    <div className="xs">正在扫描字体目录…</div>
+                  ) : fontInfo.duplicateFonts.length === 0 ? (
+                    <div className="banner bn-ok"><CheckCircle2 size={17} /><span>未检测到重复安装的冲突字体副本，本机字体库非常整洁！</span></div>
+                  ) : (
+                    <>
+                      {fontInfo.duplicateFonts.map((df) => (
+                        <div className="item-box row-sb" style={{ background: "#fff" }} key={df.path}>
+                          <label className="row" style={{ flex: 1, minWidth: 0, cursor: "pointer", flexWrap: "nowrap" }}>
+                            <input
+                              type="checkbox"
+                              className="chk"
+                              checked={fontSel.has(df.path)}
+                              onChange={() => toggleSet(setFontSel, df.path)}
+                            />
+                            <div style={{ minWidth: 0 }}>
+                              <div className="row">
+                                <b>{df.fileName}</b>
+                                <span className="badge b-warn">冗余重复副本 · {fmtBytes(df.sizeBytes)}</span>
+                                <span className="badge b-safe">✓ 已保留原字体: {df.primaryPath.split(/[\\/]/).pop()}</span>
+                              </div>
+                              <div className="mono">{df.path}</div>
+                            </div>
+                          </label>
+                          <button className="btn btn-o btn-s" onClick={() => api.openInExplorer(df.path)}><FolderOpen size={13} /><span>定位</span></button>
+                        </div>
+                      ))}
+                      <div className="row-sb">
+                        <span className="xs">🛡️ 清理后同步移除当前用户注册表中的无效重复字体指向，原字体与系统字体 100% 不受影响。</span>
+                        <button
+                          className="btn btn-ok"
+                          disabled={busy !== "" || fontSel.size === 0}
+                          onClick={() => void runAct("fontClean", "清理重复字体失败", async () => {
+                            const res = await api.cleanDuplicateFonts(Array.from(fontSel));
+                            setDeepMsg(`${res.message}，释放 ${fmtBytes(res.freedBytes)}！`);
+                            await loadDeepSub("font");
+                            await syncDiskAndHist();
+                          })}
+                        >
+                          <Trash2 size={14} /><span>将已选重复副本字体移入回收站</span>
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </section>
+              </>
+            )}
+
+            {deepSub === "health" && (
+              <>
+                <div className="banner bn-info" style={{ alignItems: "flex-start" }}>
+                  <div>
+                    <b>💡 解决什么问题：</b>
+                    <span>专为<b>常年开机不关的设计人员机器</b>打造：① 提前预警固态硬盘寿命故障与 C 盘低于 5GB 导致保存图纸崩溃毁图的风险；② 揪出早已关掉窗口却卡死在后台偷偷吃内存的<b>「无窗口僵尸进程」</b>免重启一键回血；③ 将最近 14 天办公/制图软件闪退代码翻译为易懂的中文原因。</span>
+                  </div>
+                </div>
+
+                <section className="card col">
+                  <div className="row-sb">
+                    <b style={{ fontSize: 15.5 }}>长期开机稳定性与防崩盘硬件健康看板</b>
+                    <button className="btn btn-o btn-s" disabled={busy !== ""} onClick={() => void runAct("healthLoad", "刷新体检失败", () => loadDeepSub("health"))}>
+                      <RefreshCw size={13} className={busy === "healthLoad" ? "spin" : ""} /><span>重新体检</span>
+                    </button>
+                  </div>
+
+                  {!healthInfo ? (
+                    <div className="xs">正在读取开机时长、内存水位、磁盘 SMART 健康度与后台窗口状态…</div>
+                  ) : (
+                    <>
+                      <div className="aid-grid">
+                        <div className="item-box col" style={{ background: healthInfo.uptimeLevel === "high" ? "#fffbeb" : "#fff" }}>
+                          <div className="row-sb">
+                            <b>连续不关机时长</b>
+                            <span className={`badge ${healthInfo.uptimeLevel === "ok" ? "b-safe" : healthInfo.uptimeLevel === "warn" ? "b-warn" : "b-deep"}`}>
+                              {healthInfo.uptimeLabel}
+                            </span>
+                          </div>
+                          <div className="sub">{healthInfo.uptimeAdvice}</div>
+                        </div>
+
+                        <div className="item-box col" style={{ background: healthInfo.memLevel === "high" ? "#fef2f2" : "#fff" }}>
+                          <div className="row-sb">
+                            <b>物理内存实时负载</b>
+                            <span className={`badge ${healthInfo.memLevel === "ok" ? "b-safe" : healthInfo.memLevel === "warn" ? "b-warn" : "b-deep"}`}>
+                              {healthInfo.memUsedPercent}%（已用 {fmtBytes(healthInfo.usedMemBytes)} / {fmtBytes(healthInfo.totalMemBytes)}）
+                            </span>
+                          </div>
+                          <div className="sub">{healthInfo.memAdvice}</div>
+                        </div>
+
+                        <div className="item-box col" style={{ background: healthInfo.cLevel === "high" ? "#fef2f2" : "#fff" }}>
+                          <div className="row-sb">
+                            <b>C 盘防毁图空间红线</b>
+                            <span className={`badge ${healthInfo.cLevel === "ok" ? "b-safe" : healthInfo.cLevel === "warn" ? "b-warn" : "b-deep"}`}>
+                              剩余可用 {fmtBytes(healthInfo.cFreeBytes)}
+                            </span>
+                          </div>
+                          <div className="sub">{healthInfo.cAdvice}</div>
+                        </div>
+
+                        <div className="item-box col" style={{ background: "#fff" }}>
+                          <div className="row-sb">
+                            <b>物理硬盘健康状态</b>
+                            <span className="badge b-gray">共 {healthInfo.disks.length} 块磁盘</span>
+                          </div>
+                          {healthInfo.disks.map((dk, idx) => (
+                            <div className="row-sb xs" key={`${dk.name}-${idx}`}>
+                              <span><b>{dk.name}</b>（{dk.mediaType}{dk.sizeBytes > 0 ? ` · ${fmtBytes(dk.sizeBytes)}` : ""}）</span>
+                              <span className={`badge ${dk.healthLevel === "ok" ? "b-safe" : dk.healthLevel === "warn" ? "b-warn" : "b-deep"}`}>
+                                {dk.statusLabel}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </section>
+
+                <section className="card col">
+                  <div className="row-sb">
+                    <div style={{ flex: 1, minWidth: 260 }}>
+                      <div className="row">
+                        <b style={{ fontSize: 15.5 }}>后台「无窗口僵尸进程」智能识别与免重启内存回血</b>
+                        <span className="badge b-safe">🔒 拥有可见/最小化窗口的工作程序 100% 保护豁免</span>
+                      </div>
+                      <div className="sub" style={{ marginTop: 4 }}>
+                        <b>问题说明：</b>电脑长期不关机时，预览过图纸的缩略图宿主（<code>prevhost.exe</code>）或关闭时假死未退透的办公软件常变成无界面的后台僵尸进程，偷偷吃掉大量内存甚至锁死旧文件夹。底层通过桌面窗口枚举实时核验，<b>绝不误关任何打开着的工作窗口</b>。
+                      </div>
+                    </div>
+                  </div>
+
+                  {!healthInfo ? (
+                    <div className="xs">正在核验后台进程窗口状态…</div>
+                  ) : healthInfo.zombies.length === 0 ? (
+                    <div className="banner bn-ok"><CheckCircle2 size={17} /><span>当前未发现滞留后台的无窗口僵尸办公或预览进程，后台运行非常清爽！</span></div>
+                  ) : (
+                    <>
+                      {healthInfo.zombies.map((zb) => (
+                        <div className="item-box row-sb" style={{ background: "#fff" }} key={zb.pid}>
+                          <label className="row" style={{ flex: 1, minWidth: 0, cursor: "pointer", flexWrap: "nowrap" }}>
+                            <input
+                              type="checkbox"
+                              className="chk"
+                              checked={zombieSel.has(zb.pid)}
+                              onChange={() => toggleSet(setZombieSel, zb.pid)}
+                            />
+                            <div style={{ minWidth: 0 }}>
+                              <div className="row">
+                                <b>{zb.name}</b>
+                                <span className="badge b-gray">PID: {zb.pid}</span>
+                                <span className={`badge ${zb.defaultChecked ? "b-safe" : "b-warn"}`}>{zb.roleLabel}</span>
+                                <span className="badge b-deep">占用内存 {fmtBytes(zb.memoryBytes)}</span>
+                                <span className="xs">已滞留 {zb.runningMins} 分钟</span>
+                              </div>
+                              <div className="sub" style={{ marginTop: 2 }}>{zb.reason}</div>
+                            </div>
+                          </label>
+                        </div>
+                      ))}
+                      <div className="row-sb">
+                        <span className="xs">🛡️ 点击释放前一刻会再次实时复核窗口状态，确保刚刚新打开的软件绝不被误关。</span>
+                        <button
+                          className="btn btn-p"
+                          disabled={busy !== "" || zombieSel.size === 0}
+                          onClick={() => void runAct("killZombie", "释放后台僵尸进程失败", async () => {
+                            const res = await api.killZombieProcesses(Array.from(zombieSel));
+                            setDeepMsg(`${res.message}，共回收内存约 ${fmtBytes(res.freedBytes)}！`);
+                            await loadDeepSub("health");
+                          })}
+                        >
+                          <Zap size={14} /><span>一键释放已选僵尸进程回收内存</span>
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </section>
+
+                <section className="card col">
+                  <div>
+                    <div className="row">
+                      <b style={{ fontSize: 15.5 }}>最近 14 天办公/制图软件闪退与系统崩溃原因白话溯源</b>
+                      <span className="badge b-gray">只读诊断 · 辅助定位顽固故障</span>
+                    </div>
+                    <div className="sub" style={{ marginTop: 4 }}>
+                      <b>问题说明：</b>当 CAD、WPS 或系统偶尔闪退时，普通用户看不懂系统底层日志。此处自动读取本机 Windows 错误报告库（WER）与蓝屏记录，将故障模块直接翻译为白话原因（如显卡硬件加速冲突、插件损坏或共享盘掉线阻塞）。
+                    </div>
+                  </div>
+
+                  {!healthInfo ? (
+                    <div className="xs">正在解析本机近期故障日志…</div>
+                  ) : healthInfo.recentCrashes.length === 0 ? (
+                    <div className="banner bn-ok"><CheckCircle2 size={17} /><span>最近 14 天未检测到软件异常闪退或系统蓝屏记录，整机运行非常稳定！</span></div>
+                  ) : (
+                    healthInfo.recentCrashes.map((cr, idx) => (
+                      <div className="item-box col" style={{ background: "#fff" }} key={`${cr.reportPath}-${idx}`}>
+                        <div className="row-sb">
+                          <div className="row">
+                            <b>{cr.appLabel}</b>
+                            <span className={`badge ${cr.eventKind === "系统蓝屏" ? "b-deep" : "b-warn"}`}>{cr.eventKind}</span>
+                            <span className="badge b-gray">故障模块：{cr.faultModule}</span>
+                            <span className="xs">发生时间：{cr.timeStr}</span>
+                          </div>
+                          <button className="btn btn-o btn-s" onClick={() => api.openInExplorer(cr.reportPath)}><FolderOpen size={13} /><span>查看报告</span></button>
+                        </div>
+                        <div className="tip">🩺 原因诊断：{cr.diagnosis}</div>
+                      </div>
+                    ))
                   )}
                 </section>
               </>

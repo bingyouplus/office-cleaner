@@ -164,6 +164,36 @@ export interface ChatStorageOverview {
 export interface SimpleCleanResult {
   freedBytes: number; deletedCount: number; skippedCount: number; message: string;
 }
+export interface SystemGiantsOverview {
+  isElevated: boolean; hasBattery: boolean; deviceKindLabel: string; totalRamBytes: number;
+  hiberEnabled: boolean; hiberMode: "off" | "reduced" | "full" | string; hiberModeLabel: string;
+  hiberfilBytes: number; estSaveReducedBytes: number; estSaveOffBytes: number;
+  pagefileBytes: number; winUpdateCacheBytes: number; winUpdateFileCount: number; winUpdatePaths: string[];
+}
+export interface DuplicateFontItem {
+  path: string; fileName: string; primaryPath: string; sizeBytes: number; modifiedTs: number;
+}
+export interface FontFixOverview {
+  systemFontCount: number; userFontCount: number; fontCacheBytes: number; fontCacheFiles: number;
+  duplicateFonts: DuplicateFontItem[]; duplicateTotalBytes: number;
+}
+export interface DiskHealthItem {
+  name: string; mediaType: string; sizeBytes: number; healthLevel: "ok" | "warn" | "high" | string; statusLabel: string;
+}
+export interface ZombieProcessItem {
+  pid: number; name: string; roleLabel: string; memoryBytes: number; runningMins: number;
+  exePath: string; reason: string; defaultChecked: boolean;
+}
+export interface CrashEventItem {
+  timestampTs: number; timeStr: string; appLabel: string; faultModule: string;
+  eventKind: string; diagnosis: string; reportPath: string;
+}
+export interface WorkstationHealthOverview {
+  uptimeSecs: number; uptimeLabel: string; uptimeLevel: "ok" | "warn" | "high" | string; uptimeAdvice: string;
+  totalMemBytes: number; usedMemBytes: number; memUsedPercent: number; memLevel: "ok" | "warn" | "high" | string; memAdvice: string;
+  cFreeBytes: number; cTotalBytes: number; cLevel: "ok" | "warn" | "high" | string; cAdvice: string;
+  disks: DiskHealthItem[]; zombies: ZombieProcessItem[]; zombieTotalMemBytes: number; recentCrashes: CrashEventItem[];
+}
 
 let onAuthDenied: (() => void) | null = null;
 export const bindAuthGuard = (cb: () => void) => { onAuthDenied = cb; };
@@ -225,6 +255,14 @@ export const api = {
   runFirstAid: (actionId: string) => call<FirstAidResult>("run_first_aid", { actionId }),
   scanChatStorage: (minAgeDays: number) => call<ChatStorageOverview>("scan_chat_storage", { minAgeDays }),
   cleanChatStorage: (bucketIds: string[], minAgeDays: number) => call<SimpleCleanResult>("clean_chat_storage", { bucketIds, minAgeDays }),
+  getSystemGiants: () => call<SystemGiantsOverview>("get_system_giants"),
+  setHibernationMode: (mode: string) => call<SimpleCleanResult>("set_hibernation_mode", { mode }),
+  cleanWindowsUpdateCache: () => call<SimpleCleanResult>("clean_windows_update_cache"),
+  getFontFixOverview: () => call<FontFixOverview>("get_font_fix_overview"),
+  rebuildFontCache: () => call<SimpleCleanResult>("rebuild_font_cache"),
+  cleanDuplicateFonts: (paths: string[]) => call<SimpleCleanResult>("clean_duplicate_fonts", { paths }),
+  getWorkstationHealth: () => call<WorkstationHealthOverview>("get_workstation_health"),
+  killZombieProcesses: (pids: number[]) => call<SimpleCleanResult>("kill_zombie_processes", { pids }),
 };
 
 export function fmtBytes(b: number): string {
@@ -345,5 +383,7 @@ export const TRIGGER_LABELS: Record<string, string> = {
   sys_optimize: "开机与系统加速",
   app_remnant: "旧版软件残骸清理",
   chat_clean: "微信/企微专项瘦身",
+  deep_giant: "C盘隐形巨兽瘦身",
+  font_fix: "重复冲突字体清理",
   manual: "手动清理",
 };
