@@ -6,7 +6,7 @@ use crate::models::{
 #[cfg(target_os = "windows")]
 use crate::optimizer::{win_reg, HiveKind, SavedRegVal};
 use crate::system::{get_c_drive_info, is_process_elevated, is_reparse_or_dehydrated, locked_root_file_size};
-use crate::toolkit::{same_file_blake3, strip_numbered_copy_stem};
+use crate::toolkit::{same_file_blake3, strip_numbered_copy_stem, terminate_pid_and_wait};
 use chrono::{Local, TimeZone};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -901,23 +901,10 @@ pub fn kill_zombie_processes(pids: &[u32]) -> Result<SimpleCleanResult, String> 
             skipped += 1;
             continue;
         };
-        #[cfg(target_os = "windows")]
-        {
-            let ok = std::process::Command::new("taskkill")
-                .args(["/F", "/PID", &pid.to_string()])
-                .creation_flags(0x0800_0000)
-                .output()
-                .map_or(false, |o| o.status.success());
-            if ok {
-                freed_mem = freed_mem.saturating_add(z.memory_bytes);
-                killed += 1;
-            } else {
-                skipped += 1;
-            }
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = z;
+        if terminate_pid_and_wait(pid, 4_000) {
+            freed_mem = freed_mem.saturating_add(z.memory_bytes);
+            killed += 1;
+        } else {
             skipped += 1;
         }
     }

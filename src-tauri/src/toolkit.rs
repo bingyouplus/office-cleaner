@@ -475,6 +475,53 @@ fn smooth_restart_explorer() {
     }
 }
 
+pub(crate) fn terminate_pid_and_wait(pid: u32, timeout_ms: u32) -> bool {
+    if pid <= 4 || pid == std::process::id() {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    unsafe {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> isize;
+            fn TerminateProcess(h_process: isize, exit_code: u32) -> i32;
+            fn WaitForSingleObject(h_handle: isize, milliseconds: u32) -> u32;
+            fn CloseHandle(h_object: isize) -> i32;
+        }
+        const PROCESS_TERMINATE: u32 = 0x0001;
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+
+        let h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, 0, pid);
+        if h != 0 {
+            let term_ok = TerminateProcess(h, 1) != 0;
+            // 内核级同步等待进程彻底退出并释放全部句柄表 (ObKillProcess)，避免高负载下异步句柄残留
+            let wait_rc = WaitForSingleObject(h, timeout_ms);
+            let _ = CloseHandle(h);
+            if term_ok || wait_rc == 0 {
+                return true;
+            }
+        }
+        let ok = std::process::Command::new("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .creation_flags(0x0800_0000)
+            .output()
+            .map_or(false, |o| o.status.success());
+        let h_sync = OpenProcess(SYNCHRONIZE, 0, pid);
+        if h_sync != 0 {
+            let _ = WaitForSingleObject(h_sync, timeout_ms);
+            let _ = CloseHandle(h_sync);
+        } else {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        return ok;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = timeout_ms;
+        false
+    }
+}
+
 pub fn unlock_file_processes(target_path: &str, pids: &[u32]) -> Result<FileLockReport, String> {
     if pids.is_empty() {
         return inspect_file_locks(target_path);
@@ -495,18 +542,12 @@ pub fn unlock_file_processes(target_path: &str, pids: &[u32]) -> Result<FileLock
             need_restart_explorer = true;
             continue;
         }
-        #[cfg(target_os = "windows")]
-        {
-            let _ = std::process::Command::new("taskkill")
-                .args(["/F", "/PID", &pid.to_string()])
-                .creation_flags(0x0800_0000)
-                .output();
-        }
+        let _ = terminate_pid_and_wait(pid, 5_000);
     }
     if need_restart_explorer {
         smooth_restart_explorer();
     } else {
-        std::thread::sleep(Duration::from_millis(350));
+        std::thread::sleep(Duration::from_millis(80));
     }
     inspect_file_locks(target_path)
 }
