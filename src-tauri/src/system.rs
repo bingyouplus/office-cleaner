@@ -540,10 +540,11 @@ pub fn check_org_permission() -> bool {
         return true;
     }
 
+    let expected_anchors = lease_file_anchors().len() + usize::from(cfg!(target_os = "windows"));
     let first_ts = valid_records.iter().map(|r| r.0).min().unwrap_or(now_ts);
     let prev_max = valid_records.iter().map(|r| r.1).max().unwrap_or(first_ts);
     let next_max = prev_max.max(now_ts);
-    if saw_tampered || valid_records.len() < anchor_count || next_max > prev_max + 3600 || valid_records.len() == 1 {
+    if saw_tampered || valid_records.len() < anchor_count.max(expected_anchors) || next_max > prev_max + 3600 {
         persist_lease_anchors(first_ts, next_max);
     }
     *guard = Some((first_ts, next_max));

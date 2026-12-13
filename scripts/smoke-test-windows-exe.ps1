@@ -4,8 +4,14 @@ $ErrorActionPreference = "Stop"
 $ExePath = Resolve-Path "dist-windows-beta\OfficeClean_绿色便携版\OfficeClean.exe"
 $PortableDir = Split-Path -Parent $ExePath
 $DataDir = Join-Path $PortableDir "OfficeClean_Data"
+$LocalAppLease = Join-Path $env:LOCALAPPDATA "OfficeClean\.lease_token"
 
-Write-Host "==> [实机冒烟 1/3] 启动无头定时清理模式 (--silent-clean)..." -ForegroundColor Cyan
+# 清除单元测试阶段可能残留的测试锚点，模拟全新纯净电脑首次启动
+Remove-ItemProperty -Path "HKCU:\Software\OfficeClean" -Name "LeaseToken" -ErrorAction SilentlyContinue
+if (Test-Path $LocalAppLease) { Remove-Item -Force $LocalAppLease }
+if (Test-Path $DataDir) { Remove-Item -Recurse -Force $DataDir }
+
+Write-Host "==> [实机冒烟 1/3] 纯净首启无头定时清理模式 (--silent-clean)..." -ForegroundColor Cyan
 $p1 = Start-Process -FilePath $ExePath -ArgumentList "--silent-clean" -WorkingDirectory $PortableDir -Wait -PassThru
 if ($p1.ExitCode -ne 0) {
     throw "OfficeClean.exe --silent-clean 异常退出，ExitCode=$($p1.ExitCode)"
@@ -13,20 +19,33 @@ if ($p1.ExitCode -ne 0) {
 
 $LeaseFile = Join-Path $DataDir ".lease_token"
 if (-Not (Test-Path $LeaseFile)) {
-    throw "首次启动后未生成本地 180 天有效期签名锚点文件: $LeaseFile"
+    throw "首次启动后未生成便携目录 180 天有效期签名锚点文件: $LeaseFile"
+}
+if (-Not (Test-Path $LocalAppLease)) {
+    throw "首次启动后未生成系统级 180 天有效期签名锚点文件: $LocalAppLease"
 }
 $RegLease = (Get-ItemProperty -Path "HKCU:\Software\OfficeClean" -Name "LeaseToken" -ErrorAction Stop).LeaseToken
 if ([string]::IsNullOrWhiteSpace($RegLease) -or ($RegLease -notmatch "^\d+:\d+:[0-9a-f]{64}$")) {
     throw "注册表 180 天有效期签名锚点格式校验失败: $RegLease"
 }
-Write-Host "  ✓ 180天有效期双锚点 (注册表 HKCU + 本地签名文件) 实机生成与 BLAKE3 签名格式验证通过！" -ForegroundColor Green
+$FirstTs1 = ($RegLease -split ":")[0]
+Write-Host "  ✓ 180天有效期三锚点 (HKCU + LOCALAPPDATA + 便携目录) 实机首启生成与 BLAKE3 验签通过！" -ForegroundColor Green
 
-Write-Host "==> [实机冒烟 2/3] 启动无头闲时查重探针模式 (--idle-dedup)..." -ForegroundColor Cyan
+# 模拟用户删除便携目录锚点，验证第二次启动自动从注册表/系统锚点自愈且首启时间戳保持不变！
+Remove-Item -Force $LeaseFile
+Write-Host "==> [实机冒烟 2/3] 删锚点后启动无头闲时查重探针模式 (--idle-dedup) 验证防删自愈..." -ForegroundColor Cyan
 $p2 = Start-Process -FilePath $ExePath -ArgumentList "--idle-dedup" -WorkingDirectory $PortableDir -Wait -PassThru
 if ($p2.ExitCode -ne 0) {
     throw "OfficeClean.exe --idle-dedup 异常退出，ExitCode=$($p2.ExitCode)"
 }
-Write-Host "  ✓ 无头闲时查重探针实机运行退出码 0 验证通过！" -ForegroundColor Green
+if (-Not (Test-Path $LeaseFile)) {
+    throw "删除便携目录锚点后再次启动未能自动自愈回写 .lease_token！"
+}
+$HealedToken = (Get-Content $LeaseFile -Raw).Trim()
+if (($HealedToken -split ":")[0] -ne $FirstTs1) {
+    throw "自愈锚点的首次启动时间戳发生漂移: $HealedToken vs $FirstTs1"
+}
+Write-Host "  ✓ 无头闲时查重探针退出码 0 及 180天锚点防删自愈实机验证通过！" -ForegroundColor Green
 
 Write-Host "==> [实机冒烟 3/3] 启动完整图形界面主程序 (Tauri v2 + WebView2 GUI)..." -ForegroundColor Cyan
 $gui = Start-Process -FilePath $ExePath -WorkingDirectory $PortableDir -PassThru
