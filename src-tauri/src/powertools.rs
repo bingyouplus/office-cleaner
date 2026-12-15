@@ -1037,7 +1037,7 @@ fn awake_hub() -> &'static Arc<(Mutex<AwakeInternal>, Condvar)> {
                         }
                         was_holding_lock = true;
                         let wait_secs = (st.until_ts - now).min(20).max(1) as u64;
-                        let _ = cv.wait_timeout(st, Duration::from_secs(wait_secs));
+                        drop(cv.wait_timeout(st, Duration::from_secs(wait_secs)));
                     } else {
                         if st.until_ts != 0 {
                             st.until_ts = 0;
@@ -1049,11 +1049,7 @@ fn awake_hub() -> &'static Arc<(Mutex<AwakeInternal>, Condvar)> {
                             }
                             was_holding_lock = false;
                         }
-                        st = match cv.wait(st) {
-                            Ok(g) => g,
-                            Err(e) => e.into_inner(),
-                        };
-                        let _ = st;
+                        drop(cv.wait(st));
                     }
                 }
             })
