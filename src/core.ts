@@ -194,6 +194,27 @@ export interface WorkstationHealthOverview {
   cFreeBytes: number; cTotalBytes: number; cLevel: "ok" | "warn" | "high" | string; cAdvice: string;
   disks: DiskHealthItem[]; zombies: ZombieProcessItem[]; zombieTotalMemBytes: number; recentCrashes: CrashEventItem[];
 }
+export interface MemTrimResult {
+  beforeUsedBytes: number; afterUsedBytes: number; freedRamBytes: number;
+  beforePercent: number; afterPercent: number; trimmedProcesses: number;
+  standbyPurged: boolean; message: string;
+}
+export interface CompactAppItem {
+  name: string; path: string; tag: string;
+  logicalBytes: number; physicalBytes: number; savedBytes: number;
+  estFurtherSaveBytes: number; ratioPercent: number;
+  isCompressed: boolean; activeRunning: boolean; requiresAdmin: boolean;
+}
+export interface CompactActionResult {
+  item: CompactAppItem; result: SimpleCleanResult;
+}
+export interface OrphanAppDataItem {
+  name: string; path: string; scopeLabel: string;
+  sizeBytes: number; fileCount: number; lastActiveTs: number; inactiveDays: number;
+}
+export interface AwakeGuardStatus {
+  active: boolean; keepScreenOn: boolean; modeLabel: string; untilTs: number; remainingSecs: number;
+}
 
 let onAuthDenied: (() => void) | null = null;
 export const bindAuthGuard = (cb: () => void) => { onAuthDenied = cb; };
@@ -263,6 +284,16 @@ export const api = {
   cleanDuplicateFonts: (paths: string[]) => call<SimpleCleanResult>("clean_duplicate_fonts", { paths }),
   getWorkstationHealth: () => call<WorkstationHealthOverview>("get_workstation_health"),
   killZombieProcesses: (pids: number[]) => call<SimpleCleanResult>("kill_zombie_processes", { pids }),
+  trimSystemMemory: (deepStandby: boolean) => call<MemTrimResult>("trim_system_memory", { deepStandby }),
+  scanCompactableApps: () => call<CompactAppItem[]>("scan_compactable_apps"),
+  inspectCompactDir: (targetDir: string) => call<CompactAppItem>("inspect_compact_dir", { targetDir }),
+  compactAppDirectory: (targetDir: string, compress: boolean) => call<CompactActionResult>("compact_app_directory", { targetDir, compress }),
+  cleanWinsxsStore: () => call<SimpleCleanResult>("clean_winsxs_store"),
+  scanOrphanedAppdata: (minInactiveDays: number) => call<OrphanAppDataItem[]>("scan_orphaned_appdata", { minInactiveDays }),
+  cleanOrphanedAppdata: (paths: string[]) => call<SimpleCleanResult>("clean_orphaned_appdata", { paths }),
+  getAwakeStatus: () => call<AwakeGuardStatus>("get_awake_status"),
+  setAwakeGuard: (minutes: number, untilMorning: boolean, keepScreenOn: boolean) =>
+    call<AwakeGuardStatus>("set_awake_guard", { minutes, untilMorning, keepScreenOn }),
 };
 
 export function fmtBytes(b: number): string {
@@ -384,6 +415,8 @@ export const TRIGGER_LABELS: Record<string, string> = {
   app_remnant: "旧版软件残骸清理",
   chat_clean: "微信/企微专项瘦身",
   deep_giant: "C盘隐形巨兽瘦身",
+  wof_compact: "软件透明无损压缩",
+  orphan_appdata: "卸载遗留孤儿目录清理",
   font_fix: "重复冲突字体清理",
   manual: "手动清理",
 };

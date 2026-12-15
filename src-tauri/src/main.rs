@@ -10,5 +10,9 @@ fn main() {
         office_cleaner_lib::run_silent_idle_dedup();
         return;
     }
+    if args.iter().any(|a| a == "--trim-standby") {
+        office_cleaner_lib::run_silent_standby_trim();
+        return;
+    }
     office_cleaner_lib::run();
 }

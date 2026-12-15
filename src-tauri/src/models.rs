@@ -481,6 +481,57 @@ pub struct WorkstationHealthOverview {
     pub recent_crashes: Vec<CrashEventItem>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemTrimResult {
+    pub before_used_bytes: u64,
+    pub after_used_bytes: u64,
+    pub freed_ram_bytes: u64,
+    pub before_percent: f64,
+    pub after_percent: f64,
+    pub trimmed_processes: usize,
+    pub standby_purged: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactAppItem {
+    pub name: String,
+    pub path: String,
+    pub tag: String,
+    pub logical_bytes: u64,
+    pub physical_bytes: u64,
+    pub saved_bytes: u64,
+    pub est_further_save_bytes: u64,
+    pub ratio_percent: f64,
+    pub is_compressed: bool,
+    pub active_running: bool,
+    pub requires_admin: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrphanAppDataItem {
+    pub name: String,
+    pub path: String,
+    pub scope_label: String,
+    pub size_bytes: u64,
+    pub file_count: usize,
+    pub last_active_ts: i64,
+    pub inactive_days: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AwakeGuardStatus {
+    pub active: bool,
+    pub keep_screen_on: bool,
+    pub mode_label: String,
+    pub until_ts: i64,
+    pub remaining_secs: u64,
+}
+
 pub fn resolve_data_dir() -> (PathBuf, bool) {
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
         if dir.join("portable.flag").exists() {

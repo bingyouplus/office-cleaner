@@ -212,6 +212,10 @@ mod win_deep {
     }
 }
 
+pub(crate) fn run_elevated_cmd_sync(cmd_body: &str, timeout_ms: u32) -> Result<u32, String> {
+    win_deep::run_elevated_cmd_sync(cmd_body, timeout_ms)
+}
+
 // ============================================================================
 // 项目 1：C 盘「隐形巨兽」安全瘦身（休眠预留 hiberfil.sys 分级精简/关闭 + Windows 更新积压补丁缓存）
 // ============================================================================

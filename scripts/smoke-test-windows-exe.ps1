@@ -47,7 +47,14 @@ if (($HealedToken -split ":")[0] -ne $FirstTs1) {
 }
 Write-Host "  ✓ 无头闲时查重探针退出码 0 及 180天锚点防删自愈实机验证通过！" -ForegroundColor Green
 
-Write-Host "==> [实机冒烟 3/3] 启动完整图形界面主程序 (Tauri v2 + WebView2 GUI)..." -ForegroundColor Cyan
+Write-Host "==> [实机冒烟 3/4] 启动无头内核备用缓存池整理模式 (--trim-standby)..." -ForegroundColor Cyan
+$p3 = Start-Process -FilePath $ExePath -ArgumentList "--trim-standby" -WorkingDirectory $PortableDir -Wait -PassThru
+if ($p3.ExitCode -ne 0) {
+    throw "OfficeClean.exe --trim-standby 异常退出，ExitCode=$($p3.ExitCode)"
+}
+Write-Host "  ✓ 无头内核备用缓存池整理 (--trim-standby) 实机运行退出码 0 验证通过！" -ForegroundColor Green
+
+Write-Host "==> [实机冒烟 4/4] 启动完整图形界面主程序 (Tauri v2 + WebView2 GUI)..." -ForegroundColor Cyan
 $gui = Start-Process -FilePath $ExePath -WorkingDirectory $PortableDir -PassThru
 Start-Sleep -Seconds 6
 if ($gui.HasExited) {

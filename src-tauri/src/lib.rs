@@ -3,6 +3,7 @@ pub mod deepcare;
 pub mod engine;
 pub mod models;
 pub mod optimizer;
+pub mod powertools;
 pub mod profile_dirs;
 pub mod rules;
 pub mod scheduler;
@@ -258,6 +259,59 @@ async fn kill_zombie_processes(pids: Vec<u32>) -> Result<SimpleCleanResult, Stri
     bg(move || deepcare::kill_zombie_processes(&pids)).await?
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CompactActionResult {
+    item: CompactAppItem,
+    result: SimpleCleanResult,
+}
+
+#[tauri::command]
+async fn trim_system_memory(deep_standby: bool) -> Result<MemTrimResult, String> {
+    bg(move || powertools::trim_system_memory(deep_standby)).await?
+}
+#[tauri::command]
+async fn scan_compactable_apps() -> Result<Vec<CompactAppItem>, String> {
+    bg(powertools::scan_compactable_apps).await
+}
+#[tauri::command]
+async fn inspect_compact_dir(target_dir: String) -> Result<CompactAppItem, String> {
+    bg(move || powertools::inspect_compact_dir(&target_dir)).await?
+}
+#[tauri::command]
+async fn compact_app_directory(target_dir: String, compress: bool) -> Result<CompactActionResult, String> {
+    bg(move || {
+        let (item, result) = powertools::compact_app_directory(&target_dir, compress)?;
+        Ok(CompactActionResult { item, result })
+    }).await?
+}
+#[tauri::command]
+async fn clean_winsxs_store() -> Result<SimpleCleanResult, String> {
+    bg(powertools::clean_winsxs_store).await?
+}
+#[tauri::command]
+async fn scan_orphaned_appdata(min_inactive_days: u32) -> Result<Vec<OrphanAppDataItem>, String> {
+    bg(move || powertools::scan_orphaned_appdata(min_inactive_days)).await
+}
+#[tauri::command]
+async fn clean_orphaned_appdata(paths: Vec<String>) -> Result<SimpleCleanResult, String> {
+    bg(move || powertools::clean_orphaned_appdata(&paths)).await?
+}
+#[tauri::command]
+fn get_awake_status() -> Result<AwakeGuardStatus, String> {
+    require_auth()?;
+    Ok(powertools::get_awake_status())
+}
+#[tauri::command]
+async fn set_awake_guard(minutes: u32, until_morning: bool, keep_screen_on: bool) -> Result<AwakeGuardStatus, String> {
+    bg(move || powertools::set_awake_guard(minutes, until_morning, keep_screen_on)).await
+}
+
+pub fn run_silent_standby_trim() {
+    if !system::check_org_permission() { return; }
+    powertools::run_headless_standby_trim();
+}
+
 pub fn run_silent_scheduled_clean() {
     if !system::check_org_permission() { return; }
     engine::run_headless_scheduled_clean();
@@ -289,6 +343,9 @@ pub fn run() {
             get_system_giants, set_hibernation_mode, clean_windows_update_cache,
             get_font_fix_overview, rebuild_font_cache, clean_duplicate_fonts,
             get_workstation_health, kill_zombie_processes,
+            trim_system_memory, scan_compactable_apps, inspect_compact_dir,
+            compact_app_directory, clean_winsxs_store, scan_orphaned_appdata,
+            clean_orphaned_appdata, get_awake_status, set_awake_guard,
         ])
         .run(tauri::generate_context!())
         .expect("启动 OfficeClean 失败");

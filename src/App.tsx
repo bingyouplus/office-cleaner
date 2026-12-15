@@ -6,17 +6,23 @@ import {
 import {
   api, bindAuthGuard, CATEGORIES, DEDUP_FILE_TYPES, fmtBytes, fmtDate, fmtDateTime,
   resolveDedupGroupType, RISKS, TRIGGER_LABELS, WEEKDAYS,
-  type AppConfig, type AppRemnantItem, type ChatStorageOverview, type CleanReport, type CleanRule,
-  type ContextMenuOverview, type DedupConfig, type DedupOverview, type DedupReport, type DedupTypeKey,
+  type AppConfig, type AppRemnantItem, type AwakeGuardStatus, type ChatStorageOverview, type CleanReport, type CleanRule,
+  type CompactAppItem, type ContextMenuOverview, type DedupConfig, type DedupOverview, type DedupReport, type DedupTypeKey,
   type DiskSpaceInfo, type FileLockReport, type FontFixOverview, type HeavyFolderItem, type LargeFileEntry,
-  type OfficeStorageAdvisorItem, type OptimizerOverview, type RuleCategory, type RuleScanResult, type ScanSummary,
+  type OfficeStorageAdvisorItem, type OptimizerOverview, type OrphanAppDataItem, type RuleCategory, type RuleScanResult, type ScanSummary,
   type ScheduleConfig, type ScheduleStatus, type StartupAdvice, type SystemGiantsOverview,
   type UserFoldersOverview, type WorkstationHealthOverview, type WpsRelocationOverview,
 } from "./core";
 
 type Tab = "clean" | "schedule" | "advisor" | "dedup" | "boost" | "toolkit" | "deepcare" | "history";
 type ToolSubTab = "lock" | "chat_remnant" | "folders" | "menu_aid";
-type DeepSubTab = "giant" | "font" | "health";
+type DeepSubTab = "giant" | "compact" | "font" | "health";
+
+const fmtRemain = (secs: number): string => {
+  const h = Math.floor(secs / 3600);
+  const m = Math.max(1, Math.ceil((secs % 3600) / 60));
+  return h > 0 ? `${h}小时${secs % 3600 >= 60 ? `${Math.floor((secs % 3600) / 60)}分` : ""}` : `${m}分钟`;
+};
 
 const isUnderExclusions = (path: string, excludedPaths: string[] | undefined): boolean => {
   if (!excludedPaths?.length) return false;
@@ -106,10 +112,16 @@ export const App: React.FC = () => {
   const [deepSub, setDeepSub] = useState<DeepSubTab>("giant");
   const [deepMsg, setDeepMsg] = useState<string | null>(null);
   const [giantsInfo, setGiantsInfo] = useState<SystemGiantsOverview | null>(null);
+  const [compactApps, setCompactApps] = useState<CompactAppItem[] | null>(null);
+  const [orphanDays, setOrphanDays] = useState(90);
+  const [orphans, setOrphans] = useState<OrphanAppDataItem[] | null>(null);
+  const [orphanSel, setOrphanSel] = useState<Set<string>>(new Set());
   const [fontInfo, setFontInfo] = useState<FontFixOverview | null>(null);
   const [fontSel, setFontSel] = useState<Set<string>>(new Set());
   const [healthInfo, setHealthInfo] = useState<WorkstationHealthOverview | null>(null);
   const [zombieSel, setZombieSel] = useState<Set<number>>(new Set());
+  const [awakeInfo, setAwakeInfo] = useState<AwakeGuardStatus | null>(null);
+  const [awakeKeepScreen, setAwakeKeepScreen] = useState(false);
   const [dismissed, setDismissed] = useState<{ prof?: boolean; wps?: boolean; dedup?: boolean }>({});
 
   const [advisors, setAdvisors] = useState<OfficeStorageAdvisorItem[]>([]);
@@ -156,13 +168,16 @@ export const App: React.FC = () => {
   const loadDeepSub = async (sub: DeepSubTab) => {
     if (sub === "giant") {
       setGiantsInfo(await api.getSystemGiants());
+    } else if (sub === "compact") {
+      if (!compactApps) setCompactApps(await api.scanCompactableApps());
     } else if (sub === "font") {
       const f = await api.getFontFixOverview();
       setFontInfo(f);
       setFontSel(new Set(f.duplicateFonts.map((d) => d.path)));
     } else {
-      const h = await api.getWorkstationHealth();
+      const [h, aw] = await Promise.all([api.getWorkstationHealth(), api.getAwakeStatus()]);
       setHealthInfo(h);
+      setAwakeInfo(aw);
       setZombieSel(new Set(h.zombies.filter((z) => z.defaultChecked).map((z) => z.pid)));
     }
   };
@@ -179,7 +194,13 @@ export const App: React.FC = () => {
       try {
         const [c, sc] = await Promise.all([api.getAppConfig(), api.getScheduleInfo()]);
         setCfg(c); setUseTrash(c.useRecycleBin); setSchedStatus(sc); setDraftSched(sc.config);
-        await Promise.all([refreshProfileDirs(), refreshWps(), refreshDedup(c.excludedPaths), refreshOptimizer()]);
+        await Promise.all([
+          refreshProfileDirs(),
+          refreshWps(),
+          refreshDedup(c.excludedPaths),
+          refreshOptimizer(),
+          api.getAwakeStatus().then(setAwakeInfo).catch(() => {}),
+        ]);
       } catch { /* web preview */ }
     } catch {
       setAuth("denied");
@@ -200,6 +221,14 @@ export const App: React.FC = () => {
       document.removeEventListener("visibilitychange", recheckOnWake);
     };
   }, []);
+
+  useEffect(() => {
+    if (auth !== "ok" || !awakeInfo?.active) return;
+    const timer = window.setInterval(() => {
+      void api.getAwakeStatus().then(setAwakeInfo).catch(() => {});
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [auth, awakeInfo?.active]);
 
   useEffect(() => {
     if (auth === "ok" && tab === "advisor" && !advisors.length) {
@@ -366,6 +395,20 @@ export const App: React.FC = () => {
                 {disk && disk.usedPercent >= 88 && <span className="badge b-deep">空间告急 {disk.usedPercent}%</span>}
                 {disk?.isPortableMode && <span className="badge b-gray">绿色便携</span>}
                 {summary && <span className="badge b-safe">并行扫描 {summary.durationMs} ms</span>}
+                {awakeInfo?.active && (
+                  <span
+                    className="badge b-safe"
+                    style={{ cursor: "pointer" }}
+                    title="点击跳转至挂机防休眠保活管理"
+                    onClick={() => {
+                      setTab("deepcare");
+                      setDeepSub("health");
+                      void loadDeepSub("health");
+                    }}
+                  >
+                    ☕ 挂机防休眠保活中 · 剩余 {fmtRemain(awakeInfo.remainingSecs)}
+                  </span>
+                )}
               </div>
               <span className="sub">可用 <b>{disk ? fmtBytes(disk.availableBytes) : "--"}</b> / 共 {disk ? fmtBytes(disk.totalBytes) : "--"}</span>
             </div>
@@ -1821,9 +1864,10 @@ export const App: React.FC = () => {
           <>
             <div className="sub-tabs">
               {([
-                ["giant", "🐘 C盘隐形巨兽瘦身"],
+                ["giant", "🐘 休眠与系统组件瘦身"],
+                ["compact", "📦 软件压缩与卸载清残"],
                 ["font", "🔤 启动卡字体与乱码修复"],
-                ["health", "🩺 长期开机体检与僵尸进程"],
+                ["health", "🩺 长期开机回血与挂机保活"],
               ] as const).map(([k, lbl]) => (
                 <button
                   key={k}
@@ -1846,7 +1890,7 @@ export const App: React.FC = () => {
                 <div className="banner bn-info" style={{ alignItems: "flex-start" }}>
                   <div>
                     <b>💡 解决什么问题：</b>
-                    <span>很多办公电脑清完常规垃圾、搬走桌面和微信后，C 盘依然莫名少了十几到二十多 GB。元凶往往是系统开机即预先划走的<b>隐藏休眠文件 (hiberfil.sys)</b> 与积压的 <b>Windows 自动更新旧补丁安装包</b>。本页可帮长期开机的办公机安全收回这部分被白白占用的 C 盘大空间。</span>
+                    <span>很多办公电脑清完常规垃圾、搬走桌面和微信后，C 盘依然莫名少了十几到三十多 GB。元凶往往是系统开机即预占的<b>隐藏休眠文件 (hiberfil.sys)</b>、积压的 <b>Windows 更新下载包</b>以及系统历次升级后被取代的 <b>WinSxS 旧版系统组件备份</b>。本页可为您一站式无损收回这些系统级巨兽空间。</span>
                   </div>
                 </div>
 
@@ -2000,6 +2044,229 @@ export const App: React.FC = () => {
                     </div>
                   )}
                 </section>
+
+                <section className="card col">
+                  <div className="row-sb">
+                    <div style={{ flex: 1, minWidth: 260 }}>
+                      <div className="row">
+                        <b style={{ fontSize: 15.5 }}>Windows 组件存储库 (C:\Windows\WinSxS) 陈旧冗余组件官方收拢</b>
+                        <span className="badge b-safe">Dism++ 同款 · 微软官方内置安全引擎</span>
+                      </div>
+                      <div className="sub" style={{ marginTop: 4 }}>
+                        <b>问题说明：</b>Windows 每次安装月度安全更新后，都会把已被淘汰的旧版本系统文件继续留在 <code>WinSxS</code> 目录中，长期使用的电脑常膨胀到 10～20 GB。点击右侧按钮将调用微软官方 <code>DISM /StartComponentCleanup</code> 安全合并收拢旧版组件（耗时约 1～3 分钟，不影响任何现有系统功能，通常可再省出 2～8 GB）。
+                      </div>
+                    </div>
+                    <button
+                      className="btn btn-o"
+                      disabled={busy !== ""}
+                      onClick={() => void runAct("winsxsClean", "收拢 WinSxS 组件库失败", async () => {
+                        const res = await api.cleanWinsxsStore();
+                        setDeepMsg(res.freedBytes > 0 ? `${res.message}，本次实测腾出 C 盘空间 ${fmtBytes(res.freedBytes)}！` : res.message);
+                        await syncDiskAndHist();
+                      })}
+                    >
+                      <Wrench size={14} className={busy === "winsxsClean" ? "spin" : ""} />
+                      <span>{busy === "winsxsClean" ? "官方引擎后台收拢中(约1~3分钟)..." : "一键收拢 WinSxS 陈旧组件"}</span>
+                    </button>
+                  </div>
+                </section>
+              </>
+            )}
+
+            {deepSub === "compact" && (
+              <>
+                <div className="banner bn-info" style={{ alignItems: "flex-start" }}>
+                  <div>
+                    <b>💡 解决什么问题：</b>
+                    <span>设计院电脑 C 盘装有 AutoCAD、Revit、Adobe、Office 等几十 GB 的专业大软件——<b>既不能删，也不能强行搬到 D 盘（硬搬会破坏注册表和插件导致打不开）</b>；同时以前卸载掉的老软件常在 <code>AppData</code> 留下几个 G 的孤儿目录。本页通过<b>系统内核透明无损压缩</b>与<b>卸载孤儿深挖</b>，在不删除、不搬动在用软件的前提下再为 C 盘榨出 5～20 GB 空间。</span>
+                  </div>
+                </div>
+
+                <section className="card col">
+                  <div className="row-sb">
+                    <div style={{ flex: 1, minWidth: 260 }}>
+                      <div className="row">
+                        <b style={{ fontSize: 15.5 }}>C 盘大型专业软件「系统原生 WOF 透明无损压缩 (XPRESS8K)」</b>
+                        <span className="badge b-safe">CompactGUI 同款 · 不改路径 · 随时一键解压还原</span>
+                      </div>
+                      <div className="sub" style={{ marginTop: 4 }}>
+                        <b>工作原理与安全性：</b>调用 Windows 10/11 内核自带的二进制透明压缩算法对静态软件目录原地瘦身（通常可压缩 25%～45%）。<b>软件路径与文件一字不改、双击照常使用无感知</b>，在固态硬盘 + 多核 CPU 上因磁盘读取量变小打开速度不降反升！
+                      </div>
+                    </div>
+                    <div className="row">
+                      <button
+                        className="btn btn-o btn-s"
+                        disabled={busy !== ""}
+                        onClick={async () => {
+                          try {
+                            const dirs = await api.pickFoldersDialog();
+                            if (dirs[0]) {
+                              await runAct("cmpPick", "检查所选软件目录失败", async () => {
+                                const item = await api.inspectCompactDir(dirs[0]);
+                                setCompactApps((prev) => {
+                                  const rest = (prev ?? []).filter((x) => x.path.toLowerCase() !== item.path.toLowerCase());
+                                  return [item, ...rest];
+                                });
+                              });
+                            }
+                          } catch (e) { setErr(String(e)); }
+                        }}
+                      >
+                        <Plus size={13} /><span>自选其他 C 盘软件目录…</span>
+                      </button>
+                      <button
+                        className="btn btn-p btn-s"
+                        disabled={busy !== ""}
+                        onClick={() => void runAct("cmpScan", "扫描 C 盘软件目录失败", async () => {
+                          setCompactApps(await api.scanCompactableApps());
+                        })}
+                      >
+                        <RefreshCw size={13} className={busy === "cmpScan" ? "spin" : ""} />
+                        <span>{busy === "cmpScan" ? "正在透视体积..." : "重新扫描 C 盘大软件"}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {!compactApps ? (
+                    <div className="xs">正在自动扫描 C:\Program Files 等目录下的大型软件体积与可压缩空间…</div>
+                  ) : compactApps.length === 0 ? (
+                    <div className="xs">未在默认安装目录检出超过 100 MB 的第三方大型软件，您可点击右上角「自选其他 C 盘软件目录…」指定。</div>
+                  ) : (
+                    compactApps.map((app) => (
+                      <div className="item-box col" style={{ background: "#fff" }} key={app.path}>
+                        <div className="row-sb">
+                          <div style={{ flex: 1, minWidth: 240 }}>
+                            <div className="row">
+                              <b>{app.name}</b>
+                              <span className="badge b-gray">{app.tag}</span>
+                              {app.isCompressed ? (
+                                <span className="badge b-safe">✓ 已透明压缩 · 已省 {fmtBytes(app.savedBytes)} ({app.ratioPercent}%)</span>
+                              ) : app.estFurtherSaveBytes > 0 ? (
+                                <span className="badge b-warn">未压缩 · 预计可省约 {fmtBytes(app.estFurtherSaveBytes)}</span>
+                              ) : (
+                                <span className="badge b-gray">内部多为已压缩资源</span>
+                              )}
+                              {app.activeRunning && <span className="badge b-deep">⚠️ 软件运行中（建议先关闭再压缩）</span>}
+                            </div>
+                            <div className="xs" style={{ marginTop: 3 }}>
+                              软件原始逻辑大小：<b>{fmtBytes(app.logicalBytes)}</b> · 当前实际占 C 盘物理空间：<b>{fmtBytes(app.physicalBytes)}</b>
+                            </div>
+                            <div className="mono">{app.path}</div>
+                          </div>
+                          <div className="row" style={{ flexShrink: 0 }}>
+                            <button
+                              className="btn btn-p btn-s"
+                              disabled={busy !== ""}
+                              onClick={() => void runAct(`cmp_${app.path}`, "执行透明压缩失败", async () => {
+                                const { item, result } = await api.compactAppDirectory(app.path, true);
+                                setCompactApps((prev) => (prev ?? []).map((x) => (x.path === app.path ? item : x)));
+                                setDeepMsg(`「${item.name}」透明无损压缩完成！当前实际少占 C 盘 ${fmtBytes(item.savedBytes)}（节省 ${item.ratioPercent}%，本次新释放 ${fmtBytes(result.freedBytes)}）。`);
+                                await syncDiskAndHist();
+                              })}
+                            >
+                              <Zap size={13} />
+                              <span>{busy === `cmp_${app.path}` ? "正在透明压缩..." : app.isCompressed ? "增量补压新文件" : "一键透明无损压缩"}</span>
+                            </button>
+                            {app.savedBytes > 1024 * 1024 && (
+                              <button
+                                className="btn btn-o btn-s"
+                                disabled={busy !== ""}
+                                onClick={() => void runAct(`uncmp_${app.path}`, "解压还原失败", async () => {
+                                  const { item, result } = await api.compactAppDirectory(app.path, false);
+                                  setCompactApps((prev) => (prev ?? []).map((x) => (x.path === app.path ? item : x)));
+                                  setDeepMsg(result.message);
+                                  await syncDiskAndHist();
+                                })}
+                              >
+                                <RotateCcw size={13} /><span>还原未压缩</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </section>
+
+                <section className="card col">
+                  <div className="row-sb">
+                    <div style={{ flex: 1, minWidth: 260 }}>
+                      <div className="row">
+                        <b style={{ fontSize: 15.5 }}>已卸载老软件遗留「AppData 孤儿大目录」六层防误删深挖</b>
+                        <span className="badge b-safe">BCUninstaller 同款 · 自动豁免在用与绿色软件</span>
+                      </div>
+                      <div className="sub" style={{ marginTop: 4 }}>
+                        <b>问题说明：</b>电脑用久后，以前装过又卸载掉的老插件、旧试用软件常在 <code>AppData</code> 留下几百 MB 到数 GB 的孤儿数据目录。底层自动交叉比对<b>已安装软件表、程序目录、桌面/开始菜单快捷方式、运行进程及目录内最近读写时间</b>，仅列出主程序早已卸载且长期闲置的大目录供确认移入回收站。
+                      </div>
+                    </div>
+                    <div className="row">
+                      <select className="inp" value={orphanDays} onChange={(e) => setOrphanDays(Number(e.target.value))}>
+                        <option value={60}>闲置超 60 天未变动</option>
+                        <option value={90}>闲置超 90 天未变动（推荐）</option>
+                        <option value={180}>闲置超 180 天未变动（极稳妥）</option>
+                      </select>
+                      <button
+                        className="btn btn-p"
+                        disabled={busy !== ""}
+                        onClick={() => void runAct("orpScan", "扫描卸载孤儿目录失败", async () => {
+                          const list = await api.scanOrphanedAppdata(orphanDays);
+                          setOrphans(list);
+                          setOrphanSel(new Set());
+                        })}
+                      >
+                        <Search size={14} className={busy === "orpScan" ? "spin" : ""} />
+                        <span>{busy === "orpScan" ? "六层交叉核验中..." : "深挖卸载残留孤儿目录"}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {orphans && (
+                    orphans.length === 0 ? (
+                      <div className="banner bn-ok"><CheckCircle2 size={17} /><span>非常干净！未发现超过 {orphanDays} 天未活动且大于 10 MB 的已卸载软件孤儿目录。</span></div>
+                    ) : (
+                      <>
+                        {orphans.map((op) => (
+                          <div className="item-box row-sb" style={{ background: "#fff" }} key={op.path}>
+                            <label className="row" style={{ flex: 1, minWidth: 0, cursor: "pointer", flexWrap: "nowrap" }}>
+                              <input
+                                type="checkbox"
+                                className="chk"
+                                checked={orphanSel.has(op.path)}
+                                onChange={() => toggleSet(setOrphanSel, op.path)}
+                              />
+                              <div style={{ minWidth: 0 }}>
+                                <div className="row">
+                                  <b>{op.name}</b>
+                                  <span className="badge b-warn">{fmtBytes(op.sizeBytes)}（{op.fileCount} 个文件）</span>
+                                  <span className="badge b-gray">{op.scopeLabel}</span>
+                                  <span className="xs">最后活跃：{fmtDate(op.lastActiveTs)}（已闲置 {op.inactiveDays} 天）</span>
+                                </div>
+                                <div className="mono">{op.path}</div>
+                              </div>
+                            </label>
+                            <button className="btn btn-o btn-s" onClick={() => api.openInExplorer(op.path)}><FolderOpen size={13} /><span>打开核实</span></button>
+                          </div>
+                        ))}
+                        <div className="row-sb">
+                          <span className="xs">🛡️ 为确保稳妥，默认不自动全选；请确认该软件确实已不再使用后勾选，清理后整目录移入回收站可随时还原。</span>
+                          <button
+                            className="btn btn-ok"
+                            disabled={busy !== "" || orphanSel.size === 0}
+                            onClick={() => void runAct("orpClean", "清理孤儿残留目录失败", async () => {
+                              const res = await api.cleanOrphanedAppdata(Array.from(orphanSel));
+                              setDeepMsg(`${res.message}，释放 C 盘空间 ${fmtBytes(res.freedBytes)}！`);
+                              setOrphans(await api.scanOrphanedAppdata(orphanDays));
+                              setOrphanSel(new Set());
+                              await syncDiskAndHist();
+                            })}
+                          >
+                            <Trash2 size={14} /><span>将已选孤儿残留目录移入回收站</span>
+                          </button>
+                        </div>
+                      </>
+                    )
+                  )}
+                </section>
               </>
             )}
 
@@ -2118,9 +2385,116 @@ export const App: React.FC = () => {
                 <div className="banner bn-info" style={{ alignItems: "flex-start" }}>
                   <div>
                     <b>💡 解决什么问题：</b>
-                    <span>专为<b>常年开机不关的设计人员机器</b>打造：① 提前预警固态硬盘寿命故障与 C 盘低于 5GB 导致保存图纸崩溃毁图的风险；② 揪出早已关掉窗口却卡死在后台偷偷吃内存的<b>「无窗口僵尸进程」</b>免重启一键回血；③ 将最近 14 天办公/制图软件闪退代码翻译为易懂的中文原因。</span>
+                    <span>专为<b>常年开机不关、下班常需挂机</b>的设计人员机器打造：① <b>1 秒无损整理释放陈旧占用的物理内存与备用缓存池</b>（不关任何软件）；② 下班挂机渲染或拷几十 GB 大项目时<b>一键防休眠断网</b>（到点自动恢复节能）；③ 提前预警硬盘故障与 C 盘爆盘风险、释放无窗口僵尸进程并翻译软件闪退原因。</span>
                   </div>
                 </div>
+
+                <section className="card col">
+                  <div className="row-sb">
+                    <div style={{ flex: 1, minWidth: 260 }}>
+                      <div className="row">
+                        <Zap size={17} color="#2563eb" />
+                        <b style={{ fontSize: 15.5 }}>长期开机「物理内存 & 系统备用缓存池」无损秒级整理回血</b>
+                        <span className="badge b-safe">Mem Reduct 同款 · 100% 不关闭任何打开的软件</span>
+                      </div>
+                      <div className="sub" style={{ marginTop: 4 }}>
+                        <b>问题说明：</b>连续开机一两周不关机时，Windows 会把过去十几天看大图、微信收发文件产生的几十 GB 旧文件缓存死死留在内存里，导致物理内存长期卡在 80% 以上、CAD 缩放平移卡顿。点击右侧按钮将通知内核即时收缩空闲工作集与陈旧备用缓存，瞬间恢复刚开机时的充裕内存。
+                      </div>
+                    </div>
+                    <div className="row">
+                      <button
+                        className="btn btn-p"
+                        disabled={busy !== ""}
+                        onClick={() => void runAct("memFast", "内存无损整理失败", async () => {
+                          const res = await api.trimSystemMemory(false);
+                          setDeepMsg(`${res.message}${res.freedRamBytes > 0 ? `（立竿见影多腾出可用内存 ${fmtBytes(res.freedRamBytes)}）` : ""}`);
+                          await loadDeepSub("health");
+                        })}
+                      >
+                        <Zap size={14} /><span>{busy === "memFast" ? "正在收缩工作集..." : "⚡ 免提权极速释放空闲内存"}</span>
+                      </button>
+                      <button
+                        className="btn btn-o"
+                        disabled={busy !== ""}
+                        onClick={() => void runAct("memDeep", "深度清理备用缓存池失败", async () => {
+                          const res = await api.trimSystemMemory(true);
+                          setDeepMsg(`${res.message}${res.freedRamBytes > 0 ? `（共回收物理内存 ${fmtBytes(res.freedRamBytes)}）` : ""}`);
+                          await loadDeepSub("health");
+                        })}
+                      >
+                        <span>{busy === "memDeep" ? "正在清空备用池..." : "深度清空 Standby 备用缓存池"}</span>
+                      </button>
+                    </div>
+                  </div>
+                </section>
+
+                <section className="card col" style={{ background: awakeInfo?.active ? "#f0fdf4" : "#fff", borderColor: awakeInfo?.active ? "#86efac" : undefined }}>
+                  <div className="row-sb">
+                    <div style={{ flex: 1, minWidth: 260 }}>
+                      <div className="row">
+                        <b style={{ fontSize: 15.5 }}>下班挂机渲染 / 批量晒图 / 传大文件「临时防休眠断网锁」</b>
+                        <span className={`badge ${awakeInfo?.active ? "b-safe" : "b-gray"}`}>
+                          {awakeInfo?.active ? `☕ 保活生效中 · ${awakeInfo.modeLabel}（剩余 ${fmtRemain(awakeInfo.remainingSecs)}）` : "PowerToys Awake 同款 · 到点自动解除"}
+                        </span>
+                      </div>
+                      <div className="sub" style={{ marginTop: 4 }}>
+                        <b>问题说明：</b>下班前挂机跑效果图渲染、CAD 批量导出 PDF 或往服务器拷贝几十 GB 工程包时，防止电脑 30 分钟无操作自动进入睡眠导致<b>网卡断网、任务半途作废</b>。<b>绝不篡改系统电源设置</b>，倒计时结束自动恢复正常节能状态。
+                      </div>
+                    </div>
+                    {awakeInfo?.active && (
+                      <button
+                        className="btn btn-o"
+                        disabled={busy !== ""}
+                        onClick={() => void runAct("awakeOff", "关闭挂机保活失败", async () => {
+                          setAwakeInfo(await api.setAwakeGuard(0, false, false));
+                          setDeepMsg("已解除临时防休眠断网锁，电脑已恢复系统默认节能与睡眠策略。");
+                        })}
+                      >
+                        <span>立即结束挂机保活</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="row-sb" style={{ marginTop: 4 }}>
+                    <div className="row">
+                      {([
+                        [120, false, "挂机保活 2 小时"],
+                        [240, false, "挂机保活 4 小时"],
+                        [480, false, "挂机保活 8 小时"],
+                        [0, true, "🌙 保活至次日早 08:30（下班挂机推荐）"],
+                      ] as const).map(([mins, isMorning, label]) => (
+                        <button
+                          key={label}
+                          className={isMorning ? "btn btn-p btn-s" : "btn btn-o btn-s"}
+                          disabled={busy !== ""}
+                          onClick={() => void runAct("awakeOn", "开启挂机保活失败", async () => {
+                            const st = await api.setAwakeGuard(mins, isMorning, awakeKeepScreen);
+                            setAwakeInfo(st);
+                            setDeepMsg(`已开启「${st.modeLabel}」！挂机期间请保持本软件处于打开或最小化状态（${st.keepScreenOn ? "已同时保持屏幕常亮" : "显示器仍可正常自动息屏省电，主机与网络保持不断连"}）。`);
+                          })}
+                        >
+                          <span>{label}</span>
+                        </button>
+                      ))}
+                    </div>
+                    <label className="row xs" style={{ cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        className="chk"
+                        checked={awakeKeepScreen}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setAwakeKeepScreen(next);
+                          if (awakeInfo?.active) {
+                            const remMins = Math.max(1, Math.ceil(awakeInfo.remainingSecs / 60));
+                            void api.setAwakeGuard(remMins, false, next).then(setAwakeInfo);
+                          }
+                        }}
+                      />
+                      <span>同时保持显示器常亮不息屏（不勾选则允许屏幕息屏省电、仅保活主机与网络）</span>
+                    </label>
+                  </div>
+                </section>
 
                 <section className="card col">
                   <div className="row-sb">
