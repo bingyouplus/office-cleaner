@@ -215,6 +215,32 @@ export interface OrphanAppDataItem {
 export interface AwakeGuardStatus {
   active: boolean; keepScreenOn: boolean; modeLabel: string; untilTs: number; remainingSecs: number;
 }
+export interface UpdateCheckInfo {
+  checkedOk: boolean; currentVersion: string; latestVersion: string; hasUpdate: boolean;
+  releaseTitle: string; releaseNotes: string; publishedAt: string; htmlUrl: string;
+  assetName: string; assetSize: number; assetUrl: string; expectedSha256: string;
+  installKind: "single_swap" | "nsis_setup" | string; statusMsg: string;
+}
+export interface UpdateApplyResult {
+  success: boolean; newVersion: string; message: string;
+}
+export interface RogueRuleItem {
+  id: string; title: string; tier: "must_block" | "optional_block" | string;
+  description: string; targetsHint: string; blocked: boolean; installedLocally: boolean;
+}
+export interface CustomRogueBlockItem {
+  id: string; exeName: string; publisher: string; certThumbprint: string; addedAt: string;
+}
+export interface RogueShieldOverview {
+  isElevated: boolean; puaEnabled: boolean; mustBlockTotal: number; mustBlockActive: number;
+  rules: RogueRuleItem[]; customBlocks: CustomRogueBlockItem[];
+}
+export interface InstallerInspectReport {
+  filePath: string; fileName: string; sizeBytes: number; sha256: string;
+  hasSignature: boolean; publisher: string; issuer: string; certThumbprint: string;
+  certAlreadyBlocked: boolean; riskLevel: "safe" | "caution" | "danger" | string;
+  verdictTitle: string; summaryAdvice: string; findings: string[]; canCustomBlock: boolean;
+}
 
 let onAuthDenied: (() => void) | null = null;
 export const bindAuthGuard = (cb: () => void) => { onAuthDenied = cb; };
@@ -294,6 +320,16 @@ export const api = {
   getAwakeStatus: () => call<AwakeGuardStatus>("get_awake_status"),
   setAwakeGuard: (minutes: number, untilMorning: boolean, keepScreenOn: boolean) =>
     call<AwakeGuardStatus>("set_awake_guard", { minutes, untilMorning, keepScreenOn }),
+  checkAppUpdate: () => call<UpdateCheckInfo>("check_app_update"),
+  performOnlineUpdate: () => call<UpdateApplyResult>("perform_online_update"),
+  getRogueShield: () => call<RogueShieldOverview>("get_rogue_shield"),
+  setRogueRule: (ruleId: string, block: boolean) => call<RogueShieldOverview>("set_rogue_rule", { ruleId, block }),
+  applyRecommendedRogueShield: () => call<RogueShieldOverview>("apply_recommended_rogue_shield"),
+  restoreAllRogueShield: () => call<RogueShieldOverview>("restore_all_rogue_shield"),
+  inspectInstallerFile: (filePath: string) => call<InstallerInspectReport>("inspect_installer_file", { filePath }),
+  blockCustomRogueExe: (filePath: string) => call<RogueShieldOverview>("block_custom_rogue_exe", { filePath }),
+  removeCustomRogueBlock: (id: string) => call<RogueShieldOverview>("remove_custom_rogue_block", { id }),
+  trashDangerousInstaller: (filePath: string) => call<SimpleCleanResult>("trash_dangerous_installer", { filePath }),
 };
 
 export function fmtBytes(b: number): string {

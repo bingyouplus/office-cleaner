@@ -8,14 +8,14 @@ import {
   resolveDedupGroupType, RISKS, TRIGGER_LABELS, WEEKDAYS,
   type AppConfig, type AppRemnantItem, type AwakeGuardStatus, type ChatStorageOverview, type CleanReport, type CleanRule,
   type CompactAppItem, type ContextMenuOverview, type DedupConfig, type DedupOverview, type DedupReport, type DedupTypeKey,
-  type DiskSpaceInfo, type FileLockReport, type FontFixOverview, type HeavyFolderItem, type LargeFileEntry,
-  type OfficeStorageAdvisorItem, type OptimizerOverview, type OrphanAppDataItem, type RuleCategory, type RuleScanResult, type ScanSummary,
-  type ScheduleConfig, type ScheduleStatus, type StartupAdvice, type SystemGiantsOverview,
-  type UserFoldersOverview, type WorkstationHealthOverview, type WpsRelocationOverview,
+  type DiskSpaceInfo, type FileLockReport, type FontFixOverview, type HeavyFolderItem, type InstallerInspectReport, type LargeFileEntry,
+  type OfficeStorageAdvisorItem, type OptimizerOverview, type OrphanAppDataItem, type RogueShieldOverview, type RuleCategory,
+  type RuleScanResult, type ScanSummary, type ScheduleConfig, type ScheduleStatus, type StartupAdvice, type SystemGiantsOverview,
+  type UpdateCheckInfo, type UserFoldersOverview, type WorkstationHealthOverview, type WpsRelocationOverview,
 } from "./core";
 
 type Tab = "clean" | "schedule" | "advisor" | "dedup" | "boost" | "toolkit" | "deepcare" | "history";
-type ToolSubTab = "lock" | "chat_remnant" | "folders" | "menu_aid";
+type ToolSubTab = "lock" | "rogue" | "chat_remnant" | "folders" | "menu_aid";
 type DeepSubTab = "giant" | "compact" | "font" | "health";
 
 const fmtRemain = (secs: number): string => {
@@ -122,7 +122,12 @@ export const App: React.FC = () => {
   const [zombieSel, setZombieSel] = useState<Set<number>>(new Set());
   const [awakeInfo, setAwakeInfo] = useState<AwakeGuardStatus | null>(null);
   const [awakeKeepScreen, setAwakeKeepScreen] = useState(false);
-  const [dismissed, setDismissed] = useState<{ prof?: boolean; wps?: boolean; dedup?: boolean }>({});
+  const [rogueInfo, setRogueInfo] = useState<RogueShieldOverview | null>(null);
+  const [inspectPath, setInspectPath] = useState("");
+  const [inspectReport, setInspectReport] = useState<InstallerInspectReport | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckInfo | null>(null);
+  const [updateMsg, setUpdateMsg] = useState<string | null>(null);
+  const [dismissed, setDismissed] = useState<{ prof?: boolean; wps?: boolean; dedup?: boolean; update?: boolean }>({});
 
   const [advisors, setAdvisors] = useState<OfficeStorageAdvisorItem[]>([]);
   const [largeFiles, setLargeFiles] = useState<LargeFileEntry[]>([]);
@@ -201,6 +206,8 @@ export const App: React.FC = () => {
           refreshOptimizer(),
           api.getAwakeStatus().then(setAwakeInfo).catch(() => {}),
         ]);
+        // 后台异步无感检查 GitHub 最新版本（内网断网环境 3~4 秒自动静默跳过，绝不弹窗报错）
+        void api.checkAppUpdate().then(setUpdateInfo).catch(() => {});
       } catch { /* web preview */ }
     } catch {
       setAuth("denied");
@@ -370,6 +377,7 @@ export const App: React.FC = () => {
                 setTab(k);
                 if (k === "boost") void refreshOptimizer();
                 if (k === "toolkit" && toolSub === "menu_aid" && !cmInfo) void api.getContextMenus().then(setCmInfo).catch(() => {});
+                if (k === "toolkit" && toolSub === "rogue" && !rogueInfo) void api.getRogueShield().then(setRogueInfo).catch(() => {});
                 if (k === "deepcare") void runAct("deepInit", "加载深度体检信息失败", () => loadDeepSub(deepSub));
               }}>
                 <Icon size={16} /><span className="nav-lbl">{label}</span>
@@ -394,6 +402,19 @@ export const App: React.FC = () => {
                 <HardDrive size={18} color="#2563eb" /><span>系统盘 ({disk?.drive ?? "C:\\"})</span>
                 {disk && disk.usedPercent >= 88 && <span className="badge b-deep">空间告急 {disk.usedPercent}%</span>}
                 {disk?.isPortableMode && <span className="badge b-gray">绿色便携</span>}
+                <span
+                  className={`badge ${updateInfo?.hasUpdate ? "b-warn" : "b-gray"}`}
+                  style={{ cursor: "pointer" }}
+                  title="点击检查是否有在线新版本可升级"
+                  onClick={() => void runAct("chkUpd", "检查新版本失败", async () => {
+                    setDismissed((p) => ({ ...p, update: false }));
+                    const u = await api.checkAppUpdate();
+                    setUpdateInfo(u);
+                    setUpdateMsg(u.statusMsg);
+                  })}
+                >
+                  {busy === "chkUpd" ? "正在检查更新..." : updateInfo?.hasUpdate ? `🚀 有新版 v${updateInfo.latestVersion}` : `v${updateInfo?.currentVersion ?? "1.0.0-beta.1"} · 检查更新`}
+                </span>
                 {summary && <span className="badge b-safe">并行扫描 {summary.durationMs} ms</span>}
                 {awakeInfo?.active && (
                   <span
@@ -428,6 +449,46 @@ export const App: React.FC = () => {
             </button>
           )}
         </section>
+
+        {updateMsg && !updateInfo?.hasUpdate && (
+          <div className="banner bn-info">
+            <span>{updateMsg}</span>
+            <button className="btn btn-o btn-s" onClick={() => setUpdateMsg(null)}>关闭</button>
+          </div>
+        )}
+
+        {updateInfo?.hasUpdate && !dismissed.update && (
+          <div className="banner bn-info" style={{ alignItems: "flex-start" }}>
+            <div style={{ flex: 1 }}>
+              <div className="row">
+                <Sparkles size={17} color="#2563eb" />
+                <b>发现新版本 v{updateInfo.latestVersion}（当前版本 v{updateInfo.currentVersion}）！</b>
+                {updateInfo.publishedAt && <span className="badge b-safe">发布于 {updateInfo.publishedAt}</span>}
+                {updateInfo.assetSize > 0 && <span className="badge b-gray">更新包 {fmtBytes(updateInfo.assetSize)} · SHA-256 防篡改核验</span>}
+              </div>
+              <div className="sub" style={{ marginTop: 3 }}>
+                {updateInfo.releaseTitle} — 点击右侧按钮即可自动下载校验并原地无损热替换重启（原有的白名单、定期计划与本机授权配置 100% 保留）。
+              </div>
+              {updateMsg && <div className="tip" style={{ marginTop: 4 }}>{updateMsg}</div>}
+            </div>
+            <div className="row" style={{ flexShrink: 0 }}>
+              <button
+                className="btn btn-p btn-s"
+                disabled={busy !== ""}
+                onClick={() => void runAct("doUpgrade", "在线升级失败", async () => {
+                  const res = await api.performOnlineUpdate();
+                  setUpdateMsg(res.message);
+                })}
+              >
+                <Zap size={13} />
+                <span>{busy === "doUpgrade" ? "正在下载校验并热升级..." : "立即在线升级"}</span>
+              </button>
+              <button className="btn btn-o btn-s" disabled={busy === "doUpgrade"} onClick={() => setDismissed((p) => ({ ...p, update: true }))}>
+                稍后提醒
+              </button>
+            </div>
+          </div>
+        )}
 
         {tab === "clean" && profInfo?.anyOnC && !dismissed.prof && (
           <ActionBanner
@@ -1313,6 +1374,7 @@ export const App: React.FC = () => {
             <div className="sub-tabs">
               {([
                 ["lock", "🔓 文件/U盘占用解锁"],
+                ["rogue", "🛡️ 流氓拦截与安装预检"],
                 ["chat_remnant", "💬 微信/企微与旧版专清"],
                 ["folders", "📊 C盘大目录空间透视"],
                 ["menu_aid", "🛠️ 右键提速与故障急救"],
@@ -1325,6 +1387,9 @@ export const App: React.FC = () => {
                     setToolMsg(null);
                     if (k === "menu_aid" && !cmInfo) {
                       void runAct("cmLoad", "读取右键菜单失败", async () => { setCmInfo(await api.getContextMenus()); });
+                    }
+                    if (k === "rogue" && !rogueInfo) {
+                      void runAct("rogueLoad", "读取流氓免疫状态失败", async () => { setRogueInfo(await api.getRogueShield()); });
                     }
                   }}
                 >
@@ -1461,6 +1526,267 @@ export const App: React.FC = () => {
                   </>
                 )}
               </section>
+            )}
+
+            {toolSub === "rogue" && (
+              <>
+                <div className="banner bn-info" style={{ alignItems: "flex-start" }}>
+                  <div>
+                    <b>💡 解决什么问题：</b>
+                    <span>日常找字体、下插件或搜小工具时，极易误点网页上的伪装<b>「高速下载器」</b>或被安装包后台静默捆绑装上一堆流氓全家桶与弹窗软件。本模块结合 GitHub 高星开源方案（<code>Malware-Patch</code> 数字证书黑名单 + Windows 内核 <code>IFEO</code> 启动阻断 + 官方 <code>PUA</code> 引擎），<b>无需常驻后台，关掉本软件后 Windows 系统内核照样 24 小时在流氓程序启动的第一毫秒直接掐断</b>！</span>
+                  </div>
+                </div>
+
+                <section className="card col">
+                  <div>
+                    <div className="row">
+                      <ShieldCheck size={17} color="#2563eb" />
+                      <b style={{ fontSize: 15.5 }}>陌生 .exe 安装包「双击前流氓捆绑静态预判器」</b>
+                      <span className="badge b-safe">100% 只读静态透视 · 绝不运行目标程序</span>
+                    </div>
+                    <div className="sub" style={{ marginTop: 4 }}>
+                      <b>问题说明：</b>从网上下载了陌生的软件安装包不敢直接双击？先选入此处做 1 秒静态安检：自动核验<b>开发商数字签名真伪、是否属于网页伪装“高速下载器”、内部是否嵌套多个静默推广子包</b>，当场给出绿/黄/红三级预判建议。
+                    </div>
+                  </div>
+
+                  <div className="row">
+                    <button
+                      className="btn btn-p"
+                      disabled={busy !== ""}
+                      onClick={async () => {
+                        try {
+                          const fp = await api.pickFileDialog();
+                          if (fp) {
+                            setInspectPath(fp);
+                            await runAct("insCheck", "预检安装包失败", async () => {
+                              setInspectReport(await api.inspectInstallerFile(fp));
+                            });
+                          }
+                        } catch (e) { setErr(String(e)); }
+                      }}
+                    >
+                      <Search size={14} className={busy === "insCheck" ? "spin" : ""} />
+                      <span>选择刚下载的 .exe 安装包预检…</span>
+                    </button>
+                    <input
+                      className="inp"
+                      style={{ flex: 1 }}
+                      placeholder="或粘贴待检测的 .exe 安装包路径"
+                      value={inspectPath}
+                      onChange={(e) => setInspectPath(e.target.value)}
+                    />
+                    <button
+                      className="btn btn-o"
+                      disabled={busy !== "" || !inspectPath.trim()}
+                      onClick={() => void runAct("insCheck", "预检安装包失败", async () => {
+                        setInspectReport(await api.inspectInstallerFile(inspectPath));
+                      })}
+                    >
+                      <span>开始静态预判</span>
+                    </button>
+                  </div>
+
+                  {inspectReport && (
+                    <div
+                      className="item-box col"
+                      style={{
+                        background: inspectReport.riskLevel === "danger" ? "#fef2f2" : inspectReport.riskLevel === "caution" ? "#fffbeb" : "#f0fdf4",
+                        borderColor: inspectReport.riskLevel === "danger" ? "#fecaca" : inspectReport.riskLevel === "caution" ? "#fde68a" : "#bbf7d0",
+                      }}
+                    >
+                      <div className="row-sb">
+                        <div>
+                          <div className="row">
+                            <b style={{ fontSize: 15 }}>{inspectReport.verdictTitle}</b>
+                            <span className="badge b-gray">{inspectReport.fileName}（{fmtBytes(inspectReport.sizeBytes)}）</span>
+                          </div>
+                          <div className="sub" style={{ marginTop: 3 }}>{inspectReport.summaryAdvice}</div>
+                        </div>
+                        <div className="row" style={{ flexShrink: 0 }}>
+                          {inspectReport.canCustomBlock && (
+                            <button
+                              className="btn btn-p btn-s"
+                              disabled={busy !== ""}
+                              onClick={() => void runAct("insBlock", "永久拉黑失败", async () => {
+                                const next = await api.blockCustomRogueExe(inspectReport.filePath);
+                                setRogueInfo(next);
+                                setInspectReport(await api.inspectInstallerFile(inspectReport.filePath));
+                                setToolMsg(`已将「${inspectReport.fileName}」及其厂商证书加入系统内核拦截黑名单，该程序在本机已永久无法启动！`);
+                              })}
+                            >
+                              <span>🚫 提取签名与文件名永久拉黑</span>
+                            </button>
+                          )}
+                          {inspectReport.riskLevel === "danger" && (
+                            <button
+                              className="btn btn-o btn-s"
+                              disabled={busy !== ""}
+                              onClick={() => void runAct("insTrash", "移入回收站失败", async () => {
+                                const res = await api.trashDangerousInstaller(inspectReport.filePath);
+                                setInspectReport(null);
+                                setInspectPath("");
+                                setToolMsg(res.message);
+                              })}
+                            >
+                              <Trash2 size={13} /><span>直接移入回收站</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div className="xs" style={{ marginTop: 4 }}>
+                        数字签名开发商：<b>{inspectReport.publisher}</b>
+                        {inspectReport.certThumbprint && <span> · 证书指纹：<code>{inspectReport.certThumbprint.slice(0, 16)}…</code></span>}
+                        <span> · SHA-256：<code>{inspectReport.sha256.slice(0, 16)}…</code></span>
+                      </div>
+                      <div className="col" style={{ gap: 3, marginTop: 4 }}>
+                        {inspectReport.findings.map((fd, idx) => (
+                          <div className="xs" style={{ color: "#0f172a" }} key={idx}>• {fd}</div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </section>
+
+                <section className="card col">
+                  <div className="row-sb">
+                    <div style={{ flex: 1, minWidth: 260 }}>
+                      <div className="row">
+                        <b style={{ fontSize: 15.5 }}>Windows 内核级零后台「流氓全家桶分级免疫盾」</b>
+                        {rogueInfo && (
+                          <span className={`badge ${rogueInfo.mustBlockActive === rogueInfo.mustBlockTotal ? "b-safe" : "b-warn"}`}>
+                            必拦全家桶防线：{rogueInfo.mustBlockActive} / {rogueInfo.mustBlockTotal} 已激活
+                          </span>
+                        )}
+                      </div>
+                      <div className="sub" style={{ marginTop: 4 }}>
+                        <b>安全分级设计：</b>分为【纯流氓捆绑必拦组】与【常见争议推广软件自选组】（100% 不影响 WPS Office、微信、企业微信、CAD 及独立压缩软件），一次开启永久免疫，随时可单项关闭或一键全部还原。
+                      </div>
+                    </div>
+                    <div className="row">
+                      <button
+                        className="btn btn-o btn-s"
+                        disabled={busy !== ""}
+                        onClick={async () => {
+                          try {
+                            const fp = await api.pickFileDialog();
+                            if (fp) {
+                              await runAct("customBlk", "添加自定义拦截失败", async () => {
+                                setRogueInfo(await api.blockCustomRogueExe(fp));
+                                setToolMsg("已成功提取该程序的数字签名证书与进程名写入系统永久拦截黑名单！");
+                              });
+                            }
+                          } catch (e) { setErr(String(e)); }
+                        }}
+                      >
+                        <Plus size={13} /><span>选入流氓 .exe 永久拉黑…</span>
+                      </button>
+                      <button
+                        className="btn btn-o btn-s"
+                        disabled={busy !== ""}
+                        onClick={() => void runAct("rogueReset", "解除免疫失败", async () => {
+                          setRogueInfo(await api.restoreAllRogueShield());
+                          setToolMsg("已完整解除本软件设置的全部流氓免疫拦截规则与自定义证书黑名单，恢复系统初始状态。");
+                        })}
+                      >
+                        <RotateCcw size={13} /><span>全部解除还原</span>
+                      </button>
+                      <button
+                        className="btn btn-p btn-s"
+                        disabled={busy !== "" || (rogueInfo !== null && rogueInfo.mustBlockActive === rogueInfo.mustBlockTotal)}
+                        onClick={() => void runAct("rogueAll", "开启流氓免疫盾失败", async () => {
+                          setRogueInfo(await api.applyRecommendedRogueShield());
+                          setToolMsg("已一键激活全部纯流氓全家桶与高速下载器内核免疫防线（零后台消耗，关闭本软件后依然永久生效）！");
+                        })}
+                      >
+                        <Zap size={13} />
+                        <span>{rogueInfo && rogueInfo.mustBlockActive === rogueInfo.mustBlockTotal ? "✓ 推荐必拦防线已全开" : "⚡ 一键开启纯流氓全家桶免疫"}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {!rogueInfo ? (
+                    <div className="xs">正在读取本机内核 IFEO 拦截表与系统 PUA 策略状态…</div>
+                  ) : (
+                    <>
+                      <div className="xs" style={{ fontWeight: 700, color: "#1e40af", marginTop: 4 }}>第一组：纯流氓捆绑全家桶与伪装高速下载器（强烈推荐全部开启免疫）</div>
+                      {rogueInfo.rules.filter((r) => r.tier === "must_block").map((r) => (
+                        <div className="item-box row-sb" style={{ background: r.blocked ? "#f0fdf4" : "#fff" }} key={r.id}>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div className="row">
+                              <b>{r.title}</b>
+                              <span className={`badge ${r.blocked ? "b-safe" : "b-warn"}`}>{r.blocked ? "🛡️ 内核免疫生效中" : "未开启拦截"}</span>
+                            </div>
+                            <div className="sub" style={{ marginTop: 2 }}>{r.description}</div>
+                            <div className="mono">拦截目标：{r.targetsHint}</div>
+                          </div>
+                          <button
+                            className={`btn btn-s ${r.blocked ? "btn-o" : "btn-p"}`}
+                            disabled={busy !== ""}
+                            onClick={() => void runAct(`rg_${r.id}`, "切换免疫规则失败", async () => {
+                              setRogueInfo(await api.setRogueRule(r.id, !r.blocked));
+                            })}
+                          >
+                            {r.blocked ? "解除拦截" : "开启免疫拦截"}
+                          </button>
+                        </div>
+                      ))}
+
+                      <div className="xs" style={{ fontWeight: 700, color: "#92400e", marginTop: 8 }}>第二组：常见带弹窗推广的争议软件安装器（本机未用可按需开启，防止日后被其他软件偷偷捆绑装上）</div>
+                      {rogueInfo.rules.filter((r) => r.tier === "optional_block").map((r) => (
+                        <div className="item-box row-sb" style={{ background: r.blocked ? "#f0fdf4" : "#fff" }} key={r.id}>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div className="row">
+                              <b>{r.title}</b>
+                              <span className={`badge ${r.blocked ? "b-safe" : "b-gray"}`}>{r.blocked ? "🛡️ 已阻断捆绑安装" : "当前允许安装"}</span>
+                              {r.installedLocally && <span className="badge b-warn">检测到本机可能已安装（在用请勿勾选）</span>}
+                            </div>
+                            <div className="sub" style={{ marginTop: 2 }}>{r.description}</div>
+                            <div className="mono">拦截安装器：{r.targetsHint}</div>
+                          </div>
+                          <button
+                            className={`btn btn-s ${r.blocked ? "btn-o" : "btn-p"}`}
+                            disabled={busy !== ""}
+                            onClick={() => void runAct(`rg_${r.id}`, "切换自选拦截失败", async () => {
+                              setRogueInfo(await api.setRogueRule(r.id, !r.blocked));
+                            })}
+                          >
+                            {r.blocked ? "解除拦截" : "阻断此捆绑包"}
+                          </button>
+                        </div>
+                      ))}
+
+                      {rogueInfo.customBlocks.length > 0 && (
+                        <>
+                          <div className="xs" style={{ fontWeight: 700, color: "#0f172a", marginTop: 8 }}>自定义永久拉黑名单（数字证书 Disallowed + 内核进程双重封禁）：</div>
+                          {rogueInfo.customBlocks.map((cb) => (
+                            <div className="item-box row-sb" style={{ background: "#f8fafc" }} key={cb.id}>
+                              <div>
+                                <div className="row">
+                                  <b>{cb.exeName}</b>
+                                  <span className="badge b-deep">已永久封禁</span>
+                                  <span className="xs">开发商：{cb.publisher}</span>
+                                  <span className="xs">添加于 {cb.addedAt}</span>
+                                </div>
+                                {cb.certThumbprint && <div className="mono">已拉黑证书指纹：{cb.certThumbprint}</div>}
+                              </div>
+                              <button
+                                className="btn btn-o btn-s"
+                                disabled={busy !== ""}
+                                onClick={() => void runAct(`rmcb_${cb.id}`, "移除自定义拉黑失败", async () => {
+                                  setRogueInfo(await api.removeCustomRogueBlock(cb.id));
+                                  setToolMsg(`已解除对「${cb.exeName}」的自定义拦截。`);
+                                })}
+                              >
+                                解除拉黑
+                              </button>
+                            </div>
+                          ))}
+                        </>
+                      )}
+                    </>
+                  )}
+                </section>
+              </>
             )}
 
             {toolSub === "chat_remnant" && (
@@ -2656,6 +2982,46 @@ export const App: React.FC = () => {
 
         {tab === "history" && (
           <>
+            <section className="card row-sb">
+              <div>
+                <div className="row">
+                  <Sparkles size={16} color="#2563eb" />
+                  <b style={{ fontSize: 15.5 }}>软件版本与在线自动热升级（当前版本 v{updateInfo?.currentVersion ?? "1.0.0-beta.1"}）</b>
+                  <span className="badge b-safe">SHA-256 数字指纹核验 · 免重装保留全部配置</span>
+                </div>
+                <div className="sub" style={{ marginTop: 3 }}>
+                  {updateInfo ? updateInfo.statusMsg : "软件每次启动时将自动静默检查新版本；支持单文件版/绿色版原地无感热替换升级与国内网络加速下载。"}
+                </div>
+              </div>
+              <div className="row">
+                <button
+                  className="btn btn-o"
+                  disabled={busy !== ""}
+                  onClick={() => void runAct("chkUpdHist", "检查更新失败", async () => {
+                    setDismissed((p) => ({ ...p, update: false }));
+                    const u = await api.checkAppUpdate();
+                    setUpdateInfo(u);
+                    setUpdateMsg(u.statusMsg);
+                  })}
+                >
+                  <RefreshCw size={14} className={busy === "chkUpdHist" ? "spin" : ""} />
+                  <span>{busy === "chkUpdHist" ? "正在连接更新源..." : "立即检查新版本"}</span>
+                </button>
+                {updateInfo?.hasUpdate && (
+                  <button
+                    className="btn btn-p"
+                    disabled={busy !== ""}
+                    onClick={() => void runAct("doUpgrade", "在线升级失败", async () => {
+                      const res = await api.performOnlineUpdate();
+                      setUpdateMsg(res.message);
+                    })}
+                  >
+                    <Zap size={14} /><span>一键升级至 v{updateInfo.latestVersion}</span>
+                  </button>
+                )}
+              </div>
+            </section>
+
             <section className="card col">
               <div>
                 <b style={{ fontSize: 15.5 }}>自定义保护目录白名单（垃圾清理与闲时查重双重豁免）</b>

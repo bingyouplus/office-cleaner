@@ -5,10 +5,12 @@ pub mod models;
 pub mod optimizer;
 pub mod powertools;
 pub mod profile_dirs;
+pub mod rogue_guard;
 pub mod rules;
 pub mod scheduler;
 pub mod system;
 pub mod toolkit;
+pub mod updater;
 pub mod wps;
 
 use engine::ScanCache;
@@ -307,6 +309,47 @@ async fn set_awake_guard(minutes: u32, until_morning: bool, keep_screen_on: bool
     bg(move || powertools::set_awake_guard(minutes, until_morning, keep_screen_on)).await
 }
 
+#[tauri::command]
+async fn check_app_update() -> Result<UpdateCheckInfo, String> {
+    bg(updater::check_app_update).await
+}
+#[tauri::command]
+async fn perform_online_update() -> Result<UpdateApplyResult, String> {
+    bg(updater::perform_online_update).await?
+}
+#[tauri::command]
+async fn get_rogue_shield() -> Result<RogueShieldOverview, String> {
+    bg(rogue_guard::get_rogue_shield_overview).await
+}
+#[tauri::command]
+async fn set_rogue_rule(rule_id: String, block: bool) -> Result<RogueShieldOverview, String> {
+    bg(move || rogue_guard::set_rogue_rule_state(&rule_id, block)).await?
+}
+#[tauri::command]
+async fn apply_recommended_rogue_shield() -> Result<RogueShieldOverview, String> {
+    bg(rogue_guard::apply_recommended_rogue_shield).await?
+}
+#[tauri::command]
+async fn restore_all_rogue_shield() -> Result<RogueShieldOverview, String> {
+    bg(rogue_guard::restore_all_rogue_shield).await?
+}
+#[tauri::command]
+async fn inspect_installer_file(file_path: String) -> Result<InstallerInspectReport, String> {
+    bg(move || rogue_guard::inspect_installer_file(&file_path)).await?
+}
+#[tauri::command]
+async fn block_custom_rogue_exe(file_path: String) -> Result<RogueShieldOverview, String> {
+    bg(move || rogue_guard::block_custom_rogue_executable(&file_path)).await?
+}
+#[tauri::command]
+async fn remove_custom_rogue_block(id: String) -> Result<RogueShieldOverview, String> {
+    bg(move || rogue_guard::remove_custom_rogue_block(&id)).await?
+}
+#[tauri::command]
+async fn trash_dangerous_installer(file_path: String) -> Result<SimpleCleanResult, String> {
+    bg(move || rogue_guard::trash_dangerous_installer(&file_path)).await?
+}
+
 pub fn run_silent_standby_trim() {
     if !system::check_org_permission() { return; }
     powertools::run_headless_standby_trim();
@@ -323,6 +366,7 @@ pub fn run_silent_idle_dedup() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    updater::cleanup_previous_update_remnants();
     tauri::Builder::default()
         .manage(SharedScanState::default())
         .plugin(tauri_plugin_opener::init())
@@ -346,6 +390,10 @@ pub fn run() {
             trim_system_memory, scan_compactable_apps, inspect_compact_dir,
             compact_app_directory, clean_winsxs_store, scan_orphaned_appdata,
             clean_orphaned_appdata, get_awake_status, set_awake_guard,
+            check_app_update, perform_online_update, get_rogue_shield,
+            set_rogue_rule, apply_recommended_rogue_shield, restore_all_rogue_shield,
+            inspect_installer_file, block_custom_rogue_exe, remove_custom_rogue_block,
+            trash_dangerous_installer,
         ])
         .run(tauri::generate_context!())
         .expect("启动 OfficeClean 失败");

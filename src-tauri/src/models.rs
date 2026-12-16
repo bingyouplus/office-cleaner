@@ -532,6 +532,85 @@ pub struct AwakeGuardStatus {
     pub remaining_secs: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckInfo {
+    pub checked_ok: bool,
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub release_title: String,
+    pub release_notes: String,
+    pub published_at: String,
+    pub html_url: String,
+    pub asset_name: String,
+    pub asset_size: u64,
+    pub asset_url: String,
+    pub expected_sha256: String,
+    pub install_kind: String,
+    pub status_msg: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateApplyResult {
+    pub success: bool,
+    pub new_version: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RogueRuleItem {
+    pub id: String,
+    pub title: String,
+    pub tier: String, // "must_block" | "optional_block"
+    pub description: String,
+    pub targets_hint: String,
+    pub blocked: bool,
+    pub installed_locally: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomRogueBlockItem {
+    pub id: String,
+    pub exe_name: String,
+    pub publisher: String,
+    pub cert_thumbprint: String,
+    pub added_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RogueShieldOverview {
+    pub is_elevated: bool,
+    pub pua_enabled: bool,
+    pub must_block_total: usize,
+    pub must_block_active: usize,
+    pub rules: Vec<RogueRuleItem>,
+    pub custom_blocks: Vec<CustomRogueBlockItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallerInspectReport {
+    pub file_path: String,
+    pub file_name: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub has_signature: bool,
+    pub publisher: String,
+    pub issuer: String,
+    pub cert_thumbprint: String,
+    pub cert_already_blocked: bool,
+    pub risk_level: String, // "safe" | "caution" | "danger"
+    pub verdict_title: String,
+    pub summary_advice: String,
+    pub findings: Vec<String>,
+    pub can_custom_block: bool,
+}
+
 pub fn resolve_data_dir() -> (PathBuf, bool) {
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
         if dir.join("portable.flag").exists() {
