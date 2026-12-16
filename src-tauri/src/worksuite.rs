@@ -485,6 +485,23 @@ fn safe_quarantine_worm_file(p: &Path) -> bool {
     trash::delete(p).is_ok() || fs::remove_file(p).is_ok()
 }
 
+fn to_win_verbatim_path(p: &Path) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        let s = p.to_string_lossy();
+        if s.starts_with(r"\\?\") || s.starts_with(r"\\.\") {
+            return p.to_path_buf();
+        }
+        if let Some(rest) = s.strip_prefix(r"\\") {
+            return PathBuf::from(format!(r"\\?\UNC\{rest}"));
+        }
+        if p.is_absolute() {
+            return PathBuf::from(format!(r"\\?\{s}"));
+        }
+    }
+    p.to_path_buf()
+}
+
 pub fn rescue_usb_directory_inner(root: &Path, immunize: bool) -> Result<UsbRescueReport, String> {
     if !root.is_dir() {
         return Err("所选 U 盘或移动盘路径不存在或已拔出".into());
@@ -502,14 +519,17 @@ pub fn rescue_usb_directory_inner(root: &Path, immunize: bool) -> Result<UsbResc
         quarantined_worm_scripts += 1;
     }
 
-    // 第 2 步：扫描根目录条目，揪出无名空白隐藏目录、恶意 .lnk 伪装快捷方式、隐藏蠕虫脚本，并原位剥离真实文件夹/图纸的 +S +H 隐藏属性！
-    let entries: Vec<PathBuf> = fs::read_dir(root)
+    // 第 2 步：扫描根目录条目（直接读取 DirEntry::file_type 并对尾随空格/句点目录启用 \\?\ NT Verbatim 路径穿透！）
+    let entries: Vec<(PathBuf, Option<fs::FileType>)> = fs::read_dir(root)
         .map_err(|e| format!("无法读取存储盘目录: {e}"))?
-        .filter_map(|e| e.ok().map(|x| x.path()))
+        .filter_map(|e| e.ok().map(|x| {
+            let ft = x.file_type().ok();
+            (x.path(), ft)
+        }))
         .collect();
 
     let mut nameless_seq = 1usize;
-    for entry_path in entries {
+    for (entry_path, ft_opt) in entries {
         let fname = entry_path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -517,11 +537,19 @@ pub fn rescue_usb_directory_inner(root: &Path, immunize: bool) -> Result<UsbResc
         if fname.is_empty() || is_system_volume_meta_name(&fname) {
             continue;
         }
+        let needs_verbatim = fname.ends_with(' ') || fname.ends_with('.');
+        let safe_entry = if needs_verbatim {
+            to_win_verbatim_path(&entry_path)
+        } else {
+            entry_path.clone()
+        };
+        let is_file = ft_opt.as_ref().map_or_else(|| safe_entry.is_file(), |t| t.is_file());
+        let is_dir = ft_opt.as_ref().map_or_else(|| safe_entry.is_dir(), |t| t.is_dir());
         let fname_low = fname.to_ascii_lowercase();
 
-        if entry_path.is_file() {
-            if fname_low.ends_with(".lnk") && is_malicious_worm_lnk(&entry_path, root) {
-                if safe_quarantine_worm_file(&entry_path) {
+        if is_file {
+            if fname_low.ends_with(".lnk") && is_malicious_worm_lnk(&safe_entry, root) {
+                if safe_quarantine_worm_file(&safe_entry) {
                     quarantined_malicious_lnks += 1;
                 }
                 continue;
@@ -530,7 +558,7 @@ pub fn rescue_usb_directory_inner(root: &Path, immunize: bool) -> Result<UsbResc
                 let is_hidden_script = {
                     #[cfg(target_os = "windows")]
                     {
-                        win_fs_attr::get_attrs(&entry_path).map_or(false, |a| {
+                        win_fs_attr::get_attrs(&safe_entry).map_or(false, |a| {
                             (a & (win_fs_attr::FILE_ATTRIBUTE_HIDDEN | win_fs_attr::FILE_ATTRIBUTE_SYSTEM)) != 0
                         })
                     }
@@ -539,28 +567,29 @@ pub fn rescue_usb_directory_inner(root: &Path, immunize: bool) -> Result<UsbResc
                         fname_low.contains("worm") || fname_low.starts_with('.')
                     }
                 };
-                if is_hidden_script && safe_quarantine_worm_file(&entry_path) {
+                if is_hidden_script && safe_quarantine_worm_file(&safe_entry) {
                     quarantined_worm_scripts += 1;
                     continue;
                 }
             }
 
-            if strip_hidden_system_attr_if_needed(&entry_path) {
+            if strip_hidden_system_attr_if_needed(&safe_entry) {
                 unhidden_files += 1;
                 if recovered_samples.len() < 12 {
                     recovered_samples.push(fname);
                 }
             }
-        } else if entry_path.is_dir() {
-            // 专治“无名空格文件夹”U盘蠕虫（病毒把所有图纸移入名为 " " 或全角空格的隐藏目录！）
-            let mut active_dir = entry_path.clone();
+        } else if is_dir {
+            // 专治“无名空格文件夹”U盘蠕虫（同时穿透支持 \\?\ 尾随 ASCII 空格目录与 \u{00A0} / \u{3000} 特殊空白隐藏目录！）
+            let mut active_dir = safe_entry;
             let mut display_name = fname.clone();
             if fname.chars().all(|c| c.is_whitespace() || c == '\u{00A0}' || c == '\u{3000}') {
                 let _ = strip_hidden_system_attr_if_needed(&active_dir);
                 let rescued_name = format!("已找回隐藏图纸目录_{nameless_seq}");
                 nameless_seq += 1;
                 let target_dir = root.join(&rescued_name);
-                if !target_dir.exists() && fs::rename(&active_dir, &target_dir).is_ok() {
+                let target_rename = if needs_verbatim { to_win_verbatim_path(&target_dir) } else { target_dir.clone() };
+                if !target_dir.exists() && fs::rename(&active_dir, &target_rename).is_ok() {
                     active_dir = target_dir;
                     display_name = rescued_name;
                     unhidden_folders += 1;
@@ -1478,10 +1507,14 @@ mod tests {
         let hidden_dwg = hidden_cad_dir.join("A-01首层平面图.dwg");
         fs::write(&hidden_dwg, b"AC1032_REAL_DWG_DATA").unwrap();
 
-        // 模拟无名空格隐藏文件夹蠕虫
-        let nameless_dir = usb_sim.join("   ");
+        // 模拟两种真实无名隐藏文件夹蠕虫：① \\?\ NT 路径尾随 ASCII 空格目录 ("   ")；② Unicode 不换行空格目录 ("\u{00A0}")
+        let nameless_dir = to_win_verbatim_path(&usb_sim.join("   "));
         fs::create_dir_all(&nameless_dir).unwrap();
-        fs::write(nameless_dir.join("结构计算书.xlsx"), b"PK_REAL_XLSX").unwrap();
+        fs::write(to_win_verbatim_path(&usb_sim.join("   ").join("结构计算书.xlsx")), b"PK_REAL_XLSX").unwrap();
+
+        let nbsp_dir = usb_sim.join("\u{00A0}");
+        fs::create_dir_all(&nbsp_dir).unwrap();
+        fs::write(nbsp_dir.join("给排水大样图.dwg"), b"AC1032_DWG_2").unwrap();
 
         // 模拟病毒创建的同名文件夹伪装快捷方式 + 调用 cmd/wscript 的恶意快捷方式 + 正常快捷方式
         let worm_lnk_1 = usb_sim.join("粤建二院_施工图总图.lnk");
@@ -1503,6 +1536,7 @@ mod tests {
             assert!(win_fs_attr::set_attrs(&hidden_cad_dir, hs));
             assert!(win_fs_attr::set_attrs(&hidden_dwg, hs));
             assert!(win_fs_attr::set_attrs(&nameless_dir, hs));
+            assert!(win_fs_attr::set_attrs(&nbsp_dir, hs));
             assert!(win_fs_attr::set_attrs(&worm_vbs, hs));
         }
 
@@ -1511,7 +1545,10 @@ mod tests {
         assert!(rep.quarantined_worm_scripts >= 1, "autorun.inf 与隐藏蠕虫脚本必须被清除");
         assert!(legit_lnk.is_file(), "正常的非恶意快捷方式必须 100% 原样保留零误删");
         assert!(hidden_dwg.is_file(), "真实图纸文件必须完好无损");
-        assert!(usb_sim.join("已找回隐藏图纸目录_1").join("结构计算书.xlsx").is_file(), "无名空格隐藏文件夹必须被自动重命名救出");
+        assert!(
+            usb_sim.join("已找回隐藏图纸目录_1").exists() && usb_sim.join("已找回隐藏图纸目录_2").exists(),
+            "两种无名空格隐藏文件夹（NT Verbatim ASCII 空格与 Unicode 空白）均必须被自动重命名救出"
+        );
         assert!(rep.immunized && usb_sim.join("autorun.inf").is_dir(), "U盘防毒免疫文件夹必须成功接种");
 
         #[cfg(target_os = "windows")]
