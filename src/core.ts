@@ -248,6 +248,35 @@ export interface InstallerInspectReport {
   certAlreadyBlocked: boolean; riskLevel: "safe" | "caution" | "danger" | string;
   verdictTitle: string; summaryAdvice: string; findings: string[]; canCustomBlock: boolean;
 }
+export interface LanPrintShareStatus {
+  printRpcFixed: boolean; smbNasUnlocked: boolean; statusSummary: string;
+}
+export interface WinUpdateGuardStatus {
+  noAutoReboot: boolean; lockGpuDrivers: boolean; pausedUntil: string; isPaused: boolean;
+}
+export interface UsbDriveInfo {
+  mountPoint: string; label: string; totalBytes: number; availableBytes: number; immunized: boolean;
+}
+export interface UsbRescueReport {
+  drive: string; unhiddenFolders: number; unhiddenFiles: number;
+  quarantinedMaliciousLnks: number; quarantinedWormScripts: number;
+  immunized: boolean; recoveredSamples: string[]; summaryMsg: string;
+}
+export interface HostsShieldStatus {
+  active: boolean; blockedDomainCount: number; availableDomainCount: number;
+  customIntranetLines: number; feedVersion: string;
+}
+export interface DpiFixItem {
+  exePath: string; exeName: string; mode: string; modeLabel: string; existsOnDisk: boolean;
+}
+export interface AssocCandidateApp {
+  name: string; exePath: string;
+}
+export interface FileAssocItem {
+  ext: string; category: string; progId: string; currentAppName: string; currentExePath: string;
+  health: "healthy" | "broken" | "hijacked" | "unassigned" | string;
+  problemDetail: string; candidates: AssocCandidateApp[];
+}
 
 let onAuthDenied: (() => void) | null = null;
 export const bindAuthGuard = (cb: () => void) => { onAuthDenied = cb; };
@@ -338,6 +367,20 @@ export const api = {
   removeCustomRogueBlock: (id: string) => call<RogueShieldOverview>("remove_custom_rogue_block", { id }),
   trashDangerousInstaller: (filePath: string) => call<SimpleCleanResult>("trash_dangerous_installer", { filePath }),
   syncRogueFeed: (force: boolean) => call<RogueShieldOverview>("sync_rogue_feed", { force }),
+  getLanPrintShareStatus: () => call<LanPrintShareStatus>("get_lan_print_share_status"),
+  setLanPrintShareFix: (enable: boolean) => call<LanPrintShareStatus>("set_lan_print_share_fix", { enable }),
+  getWinUpdateGuard: () => call<WinUpdateGuardStatus>("get_win_update_guard"),
+  setWinUpdateGuard: (noAutoReboot: boolean | null, lockGpuDrivers: boolean | null, pauseDays: number | null) =>
+    call<WinUpdateGuardStatus>("set_win_update_guard", { noAutoReboot, lockGpuDrivers, pauseDays }),
+  listUsbDrives: () => call<UsbDriveInfo[]>("list_usb_drives"),
+  rescueUsbDrive: (driveRoot: string, immunize: boolean) => call<UsbRescueReport>("rescue_usb_drive", { driveRoot, immunize }),
+  getHostsShieldStatus: () => call<HostsShieldStatus>("get_hosts_shield_status"),
+  setHostsAdShield: (enable: boolean) => call<HostsShieldStatus>("set_hosts_ad_shield", { enable }),
+  getDpiFixes: () => call<DpiFixItem[]>("get_dpi_fixes"),
+  setExeDpiFix: (exePath: string, mode: string) => call<DpiFixItem[]>("set_exe_dpi_fix", { exePath, mode }),
+  diagnoseFileAssociations: () => call<FileAssocItem[]>("diagnose_file_associations"),
+  repairFileAssociation: (ext: string, targetExe: string) => call<FileAssocItem[]>("repair_file_association", { ext, targetExe }),
+  openDefaultAppsPanel: (ext: string) => call<void>("open_default_apps_panel", { ext }),
 };
 
 export function fmtBytes(b: number): string {

@@ -762,6 +762,78 @@ fn builtin_tweaks() -> Vec<TweakSpec> {
                 },
             ],
         },
+        TweakSpec {
+            id: "show_file_ext_and_this_pc",
+            title: "显式显示文件后缀名（清晰区分 .dwg 正式图与 .bak 备份图）并默认打开“此电脑”",
+            category: "Win11 制图顺手化",
+            description: "关闭系统默认隐藏已知文件扩展名的反直觉设置（一眼分辨 .dwg / .bak / .sv$ / .exe），并将资源管理器默认起始页从杂乱“主页”改为“此电脑”盘符视图。",
+            safety_note: "纯当前用户资源管理器视图偏好（免提权），还能有效识破伪装成“图纸.pdf.exe”的双后缀病毒文件。",
+            recommended: true,
+            ops: vec![
+                RegOp {
+                    subkey: r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+                    name: "HideFileExt",
+                    opt_val: SavedRegVal::Dword(0),
+                    def_val: SavedRegVal::Dword(1),
+                    tolerant: false,
+                },
+                RegOp {
+                    subkey: r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+                    name: "LaunchTo",
+                    opt_val: SavedRegVal::Dword(1),
+                    def_val: SavedRegVal::Dword(2),
+                    tolerant: true,
+                },
+            ],
+        },
+        TweakSpec {
+            id: "win11_classic_context_menu",
+            title: "恢复 Win11 经典完整一级右键菜单（告别每次多点一次“显示更多选项”）",
+            category: "Win11 制图顺手化",
+            description: "采用微软官方用户级 CLSID 开关（零 DLL 注入、绝不黑屏），右键点击图纸或压缩包直接一步展开完整的 7-Zip / WinRAR / CAD / 发送菜单。",
+            safety_note: "仅在 Windows 11 下生效（Win10 本身即为完整一级菜单）；切换后点击“平滑重启桌面外壳”或重新登录即刻生效，随时一键还原。",
+            recommended: false,
+            ops: vec![
+                RegOp {
+                    subkey: r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32",
+                    name: "",
+                    opt_val: SavedRegVal::Sz(String::new()),
+                    def_val: SavedRegVal::Missing,
+                    tolerant: false,
+                },
+            ],
+        },
+        TweakSpec {
+            id: "disable_win11_copilot_recall",
+            title: "关闭 Win11 Copilot 侧边栏与 Recall 后台自动截屏分析（省内存 · 护图纸机密）",
+            category: "后台内存减负",
+            description: "借鉴 Win11Debloat 65k+ ⭐ 方案，禁用 Win11 新增的后台 AI 助手常驻组件与屏幕快照回溯分析，释放后台内存并保护院内工程设计图纸隐私。",
+            safety_note: "仅关闭系统内置 Copilot / Recall 后台驻留进程，不影响员工在浏览器内正常使用各类网页版 AI 工具。",
+            recommended: true,
+            ops: vec![
+                RegOp {
+                    subkey: r"Software\Policies\Microsoft\Windows\WindowsCopilot",
+                    name: "TurnOffWindowsCopilot",
+                    opt_val: SavedRegVal::Dword(1),
+                    def_val: SavedRegVal::Missing,
+                    tolerant: false,
+                },
+                RegOp {
+                    subkey: r"Software\Policies\Microsoft\Windows\WindowsAI",
+                    name: "DisableAIDataAnalysis",
+                    opt_val: SavedRegVal::Dword(1),
+                    def_val: SavedRegVal::Missing,
+                    tolerant: true,
+                },
+                RegOp {
+                    subkey: r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+                    name: "ShowCopilotButton",
+                    opt_val: SavedRegVal::Dword(0),
+                    def_val: SavedRegVal::Dword(1),
+                    tolerant: true,
+                },
+            ],
+        },
     ]
 }
 
@@ -864,7 +936,13 @@ fn apply_single_tweak_inner(tweak_id: &str, optimize: bool, store: &mut Optimize
         };
 
         match win_reg::write_value(HiveKind::Hkcu, op.subkey, op.name, target) {
-            Ok(()) => applied_any = true,
+            Ok(()) => {
+                applied_any = true;
+                if matches!(target, SavedRegVal::Missing) && op.subkey.contains("{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}") {
+                    let _ = win_reg::delete_subkey(HiveKind::Hkcu, r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32");
+                    let _ = win_reg::delete_subkey(HiveKind::Hkcu, r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}");
+                }
+            }
             Err(e) if op.tolerant => last_err = Some(e),
             Err(e) => return Err(e),
         }
@@ -980,6 +1058,10 @@ pub fn restore_all_from_backup() -> Result<OptimizerOverview, String> {
         let (Some(h_str), Some(sub), Some(name)) = (parts.next(), parts.next(), parts.next()) else { continue };
         let Some(hive) = HiveKind::from_label(h_str) else { continue };
         let _ = win_reg::write_value(hive, sub, name, &orig_val);
+        if matches!(orig_val, SavedRegVal::Missing) && sub.contains("{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}") {
+            let _ = win_reg::delete_subkey(hive, r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32");
+            let _ = win_reg::delete_subkey(hive, r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}");
+        }
     }
 
     save_backup(remaining)?;

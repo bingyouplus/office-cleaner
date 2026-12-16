@@ -4,12 +4,14 @@
   "syncIntervalDays": 3,
   "upstreamSources": [
     "the1812/Malware-Patch (Certificates & Map)",
+    "StevenBlack/hosts & Win11Debloat (Office-Safe Ad/Telemetry Domains)",
     "OfficeClean 粤建二院办公白名单安全清洗阀"
   ],
   "stats": {
     "blockedCertCount": 75,
     "filteredProtectedCertCount": 166,
-    "srpPatternCount": 28
+    "srpPatternCount": 28,
+    "adDomainCount": 41
   },
   "certs": [
     {
@@ -623,6 +625,49 @@
       "reason": "检出『重橙特供版 Flash 广告中心』推广组件特征"
     }
   ],
-  "updatedAt": "2026-12-16 01:32 UTC",
-  "payloadSha256": "95bcdf3f733ccafd0269e8ad4c5483cf380310b72d73e13d669ca363bccdab29"
+  "adDomains": [
+    "acdn.adnxs.com",
+    "ad.docer.com",
+    "ad.flash.cn",
+    "ad.ludashi.com",
+    "ad.wps.cn",
+    "adm.wps.cn",
+    "adnexus.net",
+    "ads.msn.com",
+    "ads.wps.cn",
+    "banner.wps.cn",
+    "cpc.sogou.com",
+    "gou.wps.cn",
+    "helper.flash.cn",
+    "ic.wps.cn",
+    "inf.duba.net",
+    "info.wps.cn",
+    "inte.sogou.com",
+    "inte.sogoucdn.com",
+    "lds.ludashi.com",
+    "lu.sogoucdn.com",
+    "mini.2345.com",
+    "mini.flash.cn",
+    "mininews.wps.cn",
+    "oca.telemetry.microsoft.com",
+    "oscar.sogou.com",
+    "pb.sogou.com",
+    "pop.duba.net",
+    "pop.ludashi.com",
+    "pop.tanwan.com",
+    "popup.2345.com",
+    "push.wps.cn",
+    "rad.msn.com",
+    "tanwan.com",
+    "telemetry.urs.microsoft.com",
+    "uad.wps.cn",
+    "update.2345.cn",
+    "uranus.sogou.com",
+    "vortex-win.data.microsoft.com",
+    "wan.2345.com",
+    "wangmeng.sogou.com",
+    "watson.telemetry.microsoft.com"
+  ],
+  "updatedAt": "2026-12-16 10:06 UTC",
+  "payloadSha256": "52d39c63462f956f3eff655f9ab1b6ea3fcd30c83dbc110c522651dac5e611ac"
 }

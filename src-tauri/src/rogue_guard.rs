@@ -536,6 +536,8 @@ pub struct RogueFeedData {
     pub extra_ifeo_exes: Vec<String>,
     #[serde(default)]
     pub extra_danger_keywords: Vec<FeedDangerKeyword>,
+    #[serde(default)]
+    pub ad_domains: Vec<String>,
     pub payload_sha256: String,
 }
 
@@ -581,10 +583,13 @@ pub fn compute_feed_payload_sha256(feed: &RogueFeedData) -> String {
     srp_sorted.sort();
     let mut ifeo_sorted = feed.extra_ifeo_exes.clone();
     ifeo_sorted.sort();
+    let mut dom_sorted = feed.ad_domains.clone();
+    dom_sorted.sort();
 
     let mut lines: Vec<String> = cert_lines.into_iter().map(|(_, line)| line).collect();
     lines.extend(srp_sorted.into_iter().map(|p| format!("srp:{p}")));
     lines.extend(ifeo_sorted.into_iter().map(|e| format!("ifeo:{e}")));
+    lines.extend(dom_sorted.into_iter().map(|d| format!("dom:{d}")));
 
     sha256_bytes_hex(lines.join("\n").as_bytes())
 }
@@ -610,6 +615,7 @@ pub fn verify_and_parse_feed(raw_json: &str) -> Result<RogueFeedData, String> {
     });
     feed.extra_ifeo_exes.retain(|e| is_safe_exe_to_block(e));
     feed.extra_srp_patterns.retain(|p| is_safe_srp_pattern(p));
+    feed.ad_domains.retain(|d| crate::worksuite::is_safe_hosts_ad_domain(d));
 
     Ok(feed)
 }
@@ -683,13 +689,16 @@ pub fn sync_rogue_feed(force: bool) -> Result<RogueShieldOverview, String> {
         }
         save_feed_meta(&meta);
 
-        // 如果当前本身已具备管理员权限，顺带静默同步新增的全局 SRP / IFEO 扩展项（不主动弹 UAC 打扰用户）
-        if is_process_elevated() && !newly_added_b64.is_empty() {
-            let payload = RogueElevationPayload {
-                certs_der_b64_to_block: newly_added_b64,
-                ..Default::default()
-            };
-            let _ = execute_rogue_elevation_direct(&payload);
+        // 如果当前本身已具备管理员权限，顺带静默同步新增的全局证书库及已开启的 Hosts 广告域名盾（不主动弹 UAC 打扰用户）
+        if is_process_elevated() {
+            if !newly_added_b64.is_empty() {
+                let payload = RogueElevationPayload {
+                    certs_der_b64_to_block: newly_added_b64,
+                    ..Default::default()
+                };
+                let _ = execute_rogue_elevation_direct(&payload);
+            }
+            crate::worksuite::refresh_hosts_shield_if_active_and_elevated(&new_feed.ad_domains);
         }
 
         return Ok(get_rogue_shield_overview());

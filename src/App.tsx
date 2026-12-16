@@ -8,14 +8,16 @@ import {
   resolveDedupGroupType, RISKS, TRIGGER_LABELS, WEEKDAYS,
   type AppConfig, type AppRemnantItem, type AwakeGuardStatus, type ChatStorageOverview, type CleanReport, type CleanRule,
   type CompactAppItem, type ContextMenuOverview, type DedupConfig, type DedupOverview, type DedupReport, type DedupTypeKey,
-  type DiskSpaceInfo, type FileLockReport, type FontFixOverview, type HeavyFolderItem, type InstallerInspectReport, type LargeFileEntry,
+  type DiskSpaceInfo, type DpiFixItem, type FileAssocItem, type FileLockReport, type FontFixOverview, type HeavyFolderItem,
+  type HostsShieldStatus, type InstallerInspectReport, type LanPrintShareStatus, type LargeFileEntry,
   type OfficeStorageAdvisorItem, type OptimizerOverview, type OrphanAppDataItem, type RogueShieldOverview, type RuleCategory,
   type RuleScanResult, type ScanSummary, type ScheduleConfig, type ScheduleStatus, type StartupAdvice, type SystemGiantsOverview,
-  type UpdateCheckInfo, type UserFoldersOverview, type WorkstationHealthOverview, type WpsRelocationOverview,
+  type UpdateCheckInfo, type UsbDriveInfo, type UsbRescueReport, type UserFoldersOverview, type WinUpdateGuardStatus,
+  type WorkstationHealthOverview, type WpsRelocationOverview,
 } from "./core";
 
 type Tab = "clean" | "schedule" | "advisor" | "dedup" | "boost" | "toolkit" | "deepcare" | "history";
-type ToolSubTab = "lock" | "rogue" | "chat_remnant" | "folders" | "menu_aid";
+type ToolSubTab = "lock" | "rogue" | "usb_assoc" | "chat_remnant" | "folders" | "menu_aid";
 type DeepSubTab = "giant" | "compact" | "font" | "health";
 
 const fmtRemain = (secs: number): string => {
@@ -123,8 +125,18 @@ export const App: React.FC = () => {
   const [awakeInfo, setAwakeInfo] = useState<AwakeGuardStatus | null>(null);
   const [awakeKeepScreen, setAwakeKeepScreen] = useState(false);
   const [rogueInfo, setRogueInfo] = useState<RogueShieldOverview | null>(null);
+  const [hostsInfo, setHostsInfo] = useState<HostsShieldStatus | null>(null);
   const [inspectPath, setInspectPath] = useState("");
   const [inspectReport, setInspectReport] = useState<InstallerInspectReport | null>(null);
+  const [wuInfo, setWuInfo] = useState<WinUpdateGuardStatus | null>(null);
+  const [dpiFixes, setDpiFixes] = useState<DpiFixItem[]>([]);
+  const [dpiModePick, setDpiModePick] = useState<"gdi_enhanced" | "app_aware">("gdi_enhanced");
+  const [lanShareInfo, setLanShareInfo] = useState<LanPrintShareStatus | null>(null);
+  const [usbDrives, setUsbDrives] = useState<UsbDriveInfo[]>([]);
+  const [usbTarget, setUsbTarget] = useState("");
+  const [usbImmunize, setUsbImmunize] = useState(true);
+  const [usbReport, setUsbReport] = useState<UsbRescueReport | null>(null);
+  const [assocList, setAssocList] = useState<FileAssocItem[] | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckInfo | null>(null);
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<{ prof?: boolean; wps?: boolean; dedup?: boolean; update?: boolean }>({});
@@ -167,8 +179,14 @@ export const App: React.FC = () => {
     }
   };
   const refreshOptimizer = async () => {
-    const st = await api.getOptimizerState();
+    const [st, wu, dpis] = await Promise.all([
+      api.getOptimizerState(),
+      api.getWinUpdateGuard().catch(() => null),
+      api.getDpiFixes().catch(() => [] as DpiFixItem[]),
+    ]);
     if (st) setOptInfo(st);
+    if (wu) setWuInfo(wu);
+    setDpiFixes(dpis);
   };
   const loadDeepSub = async (sub: DeepSubTab) => {
     if (sub === "giant") {
@@ -377,8 +395,18 @@ export const App: React.FC = () => {
               <button key={k} className={tab === k ? "on" : ""} onClick={() => {
                 setTab(k);
                 if (k === "boost") void refreshOptimizer();
-                if (k === "toolkit" && toolSub === "menu_aid" && !cmInfo) void api.getContextMenus().then(setCmInfo).catch(() => {});
-                if (k === "toolkit" && toolSub === "rogue" && !rogueInfo) void api.getRogueShield().then(setRogueInfo).catch(() => {});
+                if (k === "toolkit" && toolSub === "menu_aid") {
+                  if (!cmInfo) void api.getContextMenus().then(setCmInfo).catch(() => {});
+                  if (!lanShareInfo) void api.getLanPrintShareStatus().then(setLanShareInfo).catch(() => {});
+                }
+                if (k === "toolkit" && toolSub === "rogue") {
+                  if (!rogueInfo) void api.getRogueShield().then(setRogueInfo).catch(() => {});
+                  if (!hostsInfo) void api.getHostsShieldStatus().then(setHostsInfo).catch(() => {});
+                }
+                if (k === "toolkit" && toolSub === "usb_assoc") {
+                  void api.listUsbDrives().then((ds) => { setUsbDrives(ds); setUsbTarget((p) => p || ds[0]?.mountPoint || ""); }).catch(() => {});
+                  if (!assocList) void api.diagnoseFileAssociations().then(setAssocList).catch(() => {});
+                }
                 if (k === "deepcare") void runAct("deepInit", "加载深度体检信息失败", () => loadDeepSub(deepSub));
               }}>
                 <Icon size={16} /><span className="nav-lbl">{label}</span>
@@ -1367,6 +1395,172 @@ export const App: React.FC = () => {
                 </div>
               ))}
             </section>
+
+            <section className="card col">
+              <div className="row-sb">
+                <div style={{ flex: 1, minWidth: 260 }}>
+                  <div className="row">
+                    <ShieldCheck size={17} color="#2563eb" />
+                    <b style={{ fontSize: 15.5 }}>Windows 自动更新「防半夜强行重启丢图锁」&「显卡驱动保护锁」</b>
+                    <span className="badge b-info">微软官方企业组策略 · 不破坏系统补丁服务</span>
+                  </div>
+                  <div className="sub" style={{ marginTop: 3 }}>
+                    <b>解决痛点：</b>设计师下班未关机（挂着 CAD 大图、Revit 或夜间渲染计算）时，防止 Windows Update 半夜自动重启电脑导致未保存进度全丢，并阻止系统擅自覆盖稳定的 NVIDIA/AMD 专业显卡驱动引起 CAD 视口花屏崩溃。
+                  </div>
+                </div>
+                {wuInfo && (
+                  <div className="row">
+                    {wuInfo.isPaused ? (
+                      <button
+                        className="btn btn-o btn-s"
+                        disabled={busy !== ""}
+                        onClick={() => void runAct("wuResume", "恢复系统更新失败", async () => {
+                          setWuInfo(await api.setWinUpdateGuard(null, null, 0));
+                          setOptMsg("已解除更新冻结期，恢复正常系统安全补丁接收！");
+                        })}
+                      >
+                        <span>已暂停更新至 {wuInfo.pausedUntil}（点击恢复更新）</span>
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          className="btn btn-o btn-s"
+                          disabled={busy !== ""}
+                          onClick={() => void runAct("wuP35", "暂停系统更新失败", async () => {
+                            const next = await api.setWinUpdateGuard(true, true, 35);
+                            setWuInfo(next);
+                            setOptMsg(`已开启封图冲刺保护：暂停 Windows 更新至 ${next.pausedUntil}，并同步激活防半夜重启与显卡驱动保护锁！`);
+                          })}
+                        >
+                          <span>⏸️ 封图冲刺期：暂停更新 35 天</span>
+                        </button>
+                        <button
+                          className="btn btn-p btn-s"
+                          disabled={busy !== "" || (wuInfo.noAutoReboot && wuInfo.lockGpuDrivers)}
+                          onClick={() => void runAct("wuGuardAll", "开启护图锁失败", async () => {
+                            setWuInfo(await api.setWinUpdateGuard(true, true, null));
+                            setOptMsg("已激活 Windows 更新防半夜自动重启锁 + 禁止擅自覆盖显卡驱动策略！");
+                          })}
+                        >
+                          <span>{wuInfo.noAutoReboot && wuInfo.lockGpuDrivers ? "✓ 双重护图锁已全开" : "⚡ 一键开启防重启 + 锁显卡驱动"}</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {wuInfo && (
+                <div className="aid-grid">
+                  <div className="item-box row-sb" style={{ background: wuInfo.noAutoReboot ? "#f0fdf4" : "#fff" }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="row">
+                        <b>严禁在员工已登录打开软件时自动重启电脑</b>
+                        <span className={`badge ${wuInfo.noAutoReboot ? "b-safe" : "b-warn"}`}>{wuInfo.noAutoReboot ? "🛡️ 护图生效中" : "系统默认（可能半夜重启）"}</span>
+                      </div>
+                      <div className="xs" style={{ marginTop: 3 }}>正常后台下载安全补丁，但只要当前桌面处于登录工作状态，Windows 绝对不准自动倒计时强行重启。</div>
+                    </div>
+                    <button
+                      className={`btn btn-s ${wuInfo.noAutoReboot ? "btn-o" : "btn-p"}`}
+                      disabled={busy !== ""}
+                      onClick={() => void runAct("wuReboot", "切换防重启策略失败", async () => {
+                        setWuInfo(await api.setWinUpdateGuard(!wuInfo.noAutoReboot, null, null));
+                      })}
+                    >
+                      {wuInfo.noAutoReboot ? "恢复默认" : "开启防重启"}
+                    </button>
+                  </div>
+
+                  <div className="item-box row-sb" style={{ background: wuInfo.lockGpuDrivers ? "#f0fdf4" : "#fff" }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="row">
+                        <b>禁止 Windows Update 擅自覆盖升级显卡与硬件驱动</b>
+                        <span className={`badge ${wuInfo.lockGpuDrivers ? "b-safe" : "b-warn"}`}>{wuInfo.lockGpuDrivers ? "🛡️ 驱动已锁定保护" : "系统默认（自动推驱动）"}</span>
+                      </div>
+                      <div className="xs" style={{ marginTop: 3 }}>防止系统更新在后台偷偷降级或替换当前稳定的独显/绘图仪驱动导致 CAD 硬件加速异常。</div>
+                    </div>
+                    <button
+                      className={`btn btn-s ${wuInfo.lockGpuDrivers ? "btn-o" : "btn-p"}`}
+                      disabled={busy !== ""}
+                      onClick={() => void runAct("wuDrv", "切换驱动锁定失败", async () => {
+                        setWuInfo(await api.setWinUpdateGuard(null, !wuInfo.lockGpuDrivers, null));
+                      })}
+                    >
+                      {wuInfo.lockGpuDrivers ? "恢复默认" : "锁定保护驱动"}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
+
+            <section className="card col">
+              <div className="row-sb">
+                <div style={{ flex: 1, minWidth: 260 }}>
+                  <div className="row">
+                    <b style={{ fontSize: 15.5 }}>🖥️ 老款工程 / 天正 / 造价计算软件「2K / 4K 高分屏发虚模糊」一键清晰化</b>
+                    <span className="badge b-safe">免管理员 · 纯当前用户兼容性层</span>
+                  </div>
+                  <div className="sub" style={{ marginTop: 3 }}>
+                    <b>解决痛点：</b>显示器开 125%～200% 缩放后，部分老版本工程造价、结构计算、老版 CAD 插件界面字体糊成一片或按钮错位？选入该软件的 <code>.exe</code> 主程序一键开启系统 GDI 矢量锐化即可变清晰。
+                  </div>
+                </div>
+                <div className="row">
+                  <select
+                    className="inp"
+                    style={{ width: 250 }}
+                    value={dpiModePick}
+                    onChange={(e) => setDpiModePick(e.target.value as "gdi_enhanced" | "app_aware")}
+                  >
+                    <option value="gdi_enhanced">模式1：系统(增强) GDI 矢量锐化（最适合发虚老软件）</option>
+                    <option value="app_aware">模式2：应用程序原生高 DPI 直出（适合三维主程序）</option>
+                  </select>
+                  <button
+                    className="btn btn-p btn-s"
+                    disabled={busy !== ""}
+                    onClick={async () => {
+                      try {
+                        const fp = await api.pickFileDialog();
+                        if (fp) {
+                          await runAct("dpiAdd", "设置高分屏清晰渲染失败", async () => {
+                            setDpiFixes(await api.setExeDpiFix(fp, dpiModePick));
+                            setOptMsg(`已为「${fp}」写入高 DPI 清晰缩放策略，重新打开该软件即可生效！`);
+                          });
+                        }
+                      } catch (e) { setErr(String(e)); }
+                    }}
+                  >
+                    <Plus size={13} /><span>选入发虚软件 .exe 一键修复…</span>
+                  </button>
+                </div>
+              </div>
+
+              {dpiFixes.length === 0 ? (
+                <div className="xs">当前尚未配置自定义高分屏缩放修复项；如遇字体发虚的老款工程软件，点击右上角选入其主程序 `.exe` 即可一键锐化。</div>
+              ) : (
+                dpiFixes.map((df) => (
+                  <div className="item-box row-sb" style={{ background: "#f0fdf4" }} key={df.exePath}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="row">
+                        <b>{df.exeName}</b>
+                        <span className="badge b-safe">✓ {df.modeLabel}</span>
+                        {!df.existsOnDisk && <span className="badge b-warn">原路径已移动</span>}
+                      </div>
+                      <div className="mono">{df.exePath}</div>
+                    </div>
+                    <button
+                      className="btn btn-o btn-s"
+                      disabled={busy !== ""}
+                      onClick={() => void runAct(`dpiRm_${df.exeName}`, "恢复默认缩放失败", async () => {
+                        setDpiFixes(await api.setExeDpiFix(df.exePath, "restore"));
+                        setOptMsg(`已恢复「${df.exeName}」的系统默认缩放设置。`);
+                      })}
+                    >
+                      恢复默认缩放
+                    </button>
+                  </div>
+                ))
+              )}
+            </section>
           </>
         )}
 
@@ -1375,10 +1569,11 @@ export const App: React.FC = () => {
             <div className="sub-tabs">
               {([
                 ["lock", "🔓 文件/U盘占用解锁"],
-                ["rogue", "🛡️ 流氓拦截与安装预检"],
+                ["rogue", "🛡️ 流氓拦截与净网盾"],
+                ["usb_assoc", "💾 U盘病毒救图与关联"],
                 ["chat_remnant", "💬 微信/企微与旧版专清"],
                 ["folders", "📊 C盘大目录空间透视"],
-                ["menu_aid", "🛠️ 右键提速与故障急救"],
+                ["menu_aid", "🛠️ 打印/共享盘急救与右键"],
               ] as const).map(([k, lbl]) => (
                 <button
                   key={k}
@@ -1386,11 +1581,17 @@ export const App: React.FC = () => {
                   onClick={() => {
                     setToolSub(k);
                     setToolMsg(null);
-                    if (k === "menu_aid" && !cmInfo) {
-                      void runAct("cmLoad", "读取右键菜单失败", async () => { setCmInfo(await api.getContextMenus()); });
+                    if (k === "menu_aid") {
+                      if (!cmInfo) void runAct("cmLoad", "读取右键菜单失败", async () => { setCmInfo(await api.getContextMenus()); });
+                      if (!lanShareInfo) void api.getLanPrintShareStatus().then(setLanShareInfo).catch(() => {});
                     }
-                    if (k === "rogue" && !rogueInfo) {
-                      void runAct("rogueLoad", "读取流氓免疫状态失败", async () => { setRogueInfo(await api.getRogueShield()); });
+                    if (k === "rogue") {
+                      if (!rogueInfo) void runAct("rogueLoad", "读取流氓免疫状态失败", async () => { setRogueInfo(await api.getRogueShield()); });
+                      if (!hostsInfo) void api.getHostsShieldStatus().then(setHostsInfo).catch(() => {});
+                    }
+                    if (k === "usb_assoc") {
+                      void api.listUsbDrives().then((ds) => { setUsbDrives(ds); setUsbTarget((p) => p || ds[0]?.mountPoint || ""); }).catch(() => {});
+                      if (!assocList) void runAct("assocLoad", "诊断文件关联失败", async () => { setAssocList(await api.diagnoseFileAssociations()); });
                     }
                   }}
                 >
@@ -1738,6 +1939,37 @@ export const App: React.FC = () => {
                     </div>
                   )}
 
+                  {hostsInfo && (
+                    <div className="item-box row-sb" style={{ background: hostsInfo.active ? "#f0fdf4" : "#f8fafc", borderColor: hostsInfo.active ? "#bbf7d0" : "#e2e8f0" }}>
+                      <div style={{ flex: 1, minWidth: 240 }}>
+                        <div className="row">
+                          <b>🌐 系统级 Hosts 商业广告与遥测域名净网盾（随 3 天云端信源自动追新）</b>
+                          <span className={`badge ${hostsInfo.active ? "b-safe" : "b-gray"}`}>
+                            {hostsInfo.active ? `🛡️ 已拦截 ${hostsInfo.blockedDomainCount} 个纯广告/遥测域名` : `待开启（信源含 ${hostsInfo.availableDomainCount} 个广告域名）`}
+                          </span>
+                          {hostsInfo.customIntranetLines > 0 && (
+                            <span className="badge b-info">🔒 已完整保留本机原有 {hostsInfo.customIntranetLines} 条院内内网映射</span>
+                          )}
+                        </div>
+                        <div className="xs" style={{ marginTop: 3 }}>
+                          借鉴 GitHub <code>StevenBlack/hosts</code> 方案：仅在独立沙箱标记区块内屏蔽搜狗输入法弹窗源、WPS 首页轮播广告图源、流氓推广信标与系统遥测域名；<b>100% 不触碰院内 OA / 审图 / CAD 授权既有 Hosts 配置，且不影响扫码登录与云同步</b>。
+                        </div>
+                      </div>
+                      <button
+                        className={`btn btn-s ${hostsInfo.active ? "btn-o" : "btn-p"}`}
+                        style={{ flexShrink: 0 }}
+                        disabled={busy !== ""}
+                        onClick={() => void runAct("hostsToggle", "切换 Hosts 净网盾失败", async () => {
+                          const next = await api.setHostsAdShield(!hostsInfo.active);
+                          setHostsInfo(next);
+                          setToolMsg(next.active ? `已开启系统级 Hosts 广告域名净网盾（共拦截 ${next.blockedDomainCount} 个商业广告源并刷新 DNS 缓存）！` : "已无损移除 Hosts 净网区块，院内既有内网域名映射原封不动！");
+                        })}
+                      >
+                        {hostsInfo.active ? "关闭并移除区块" : "一键开启域名净网盾"}
+                      </button>
+                    </div>
+                  )}
+
                   {!rogueInfo ? (
                     <div className="xs">正在读取本机三层内核拦截表（Disallowed 证书库 / SRP 通配 / IFEO）与云端信源状态…</div>
                   ) : (
@@ -1808,6 +2040,178 @@ export const App: React.FC = () => {
                         </>
                       )}
                     </>
+                  )}
+                </section>
+              </>
+            )}
+
+            {toolSub === "usb_assoc" && (
+              <>
+                <section className="card col">
+                  <div className="row-sb">
+                    <div style={{ flex: 1, minWidth: 260 }}>
+                      <div className="row">
+                        <HardDrive size={17} color="#2563eb" />
+                        <b style={{ fontSize: 15.5 }}>💾 U 盘「图文晒图店快捷方式病毒急救」& 被隐藏图纸原位找回 + 防毒免疫</b>
+                        <span className="badge b-safe">底层锁死禁扫 C 盘 · 100% 零误删真图纸</span>
+                      </div>
+                      <div className="sub" style={{ marginTop: 4 }}>
+                        <b>解决痛点：</b>拿 U 盘去图文店晒图或去工地拷资料回来后，发现 <b>U 盘里所有图纸文件夹全变成了打不开的 <code>.lnk</code> 快捷方式（或看起来全空了但容量仍占满）</b>？这是典型的快捷方式蠕虫把真文件夹改成了系统级隐藏（甚至塞进无名空格文件夹）。本工具 1 秒原位剥离隐藏属性救回全部真图纸，精准清除指向脚本的病毒快捷方式并接种 <code>autorun.inf</code> 防毒盾。
+                      </div>
+                    </div>
+                    <button
+                      className="btn btn-o btn-s"
+                      disabled={busy !== ""}
+                      onClick={() => void runAct("usbScan", "刷新 U 盘列表失败", async () => {
+                        const ds = await api.listUsbDrives();
+                        setUsbDrives(ds);
+                        setUsbTarget((p) => (p && ds.some((d) => d.mountPoint === p) ? p : ds[0]?.mountPoint || ""));
+                      })}
+                    >
+                      <RefreshCw size={13} className={busy === "usbScan" ? "spin" : ""} /><span>刷新已插 U 盘</span>
+                    </button>
+                  </div>
+
+                  {usbDrives.length === 0 ? (
+                    <div className="banner bn-info">
+                      <span>当前未检测到插入的移动 U 盘。插入 U 盘后点击右上角「刷新已插 U 盘」即可一键救回隐藏图纸并接种防毒免疫盾。</span>
+                    </div>
+                  ) : (
+                    <div className="row" style={{ flexWrap: "wrap", gap: 10 }}>
+                      <select
+                        className="inp"
+                        style={{ minWidth: 260 }}
+                        value={usbTarget}
+                        onChange={(e) => setUsbTarget(e.target.value)}
+                      >
+                        {usbDrives.map((d) => (
+                          <option value={d.mountPoint} key={d.mountPoint}>
+                            {d.label} · 可用 {fmtBytes(d.availableBytes)} / 共 {fmtBytes(d.totalBytes)} {d.immunized ? "（🛡️已免疫）" : ""}
+                          </option>
+                        ))}
+                      </select>
+                      <label className="row" style={{ cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          className="chk"
+                          checked={usbImmunize}
+                          onChange={(e) => setUsbImmunize(e.target.checked)}
+                        />
+                        <span className="xs">同步在 U 盘根目录接种 <code>autorun.inf</code> 防二次感染免疫盾</span>
+                      </label>
+                      <button
+                        className="btn btn-p"
+                        disabled={busy !== "" || !usbTarget}
+                        onClick={() => void runAct("usbRescue", "U 盘救图执行失败", async () => {
+                          const rep = await api.rescueUsbDrive(usbTarget, usbImmunize);
+                          setUsbReport(rep);
+                          setToolMsg(rep.summaryMsg);
+                          setUsbDrives(await api.listUsbDrives());
+                        })}
+                      >
+                        <Zap size={14} /><span>{busy === "usbRescue" ? "正在救回隐藏图纸..." : "⚡ 一键查杀病毒快捷方式并找回隐藏图纸"}</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {usbReport && (
+                    <div className="item-box col" style={{ background: "#f0fdf4", borderColor: "#bbf7d0" }}>
+                      <b>{usbReport.summaryMsg}</b>
+                      <div className="xs" style={{ marginTop: 3 }}>
+                        盘符：<code>{usbReport.drive}</code> · 找回隐藏文件夹：<b>{usbReport.unhiddenFolders}</b> 个 · 找回隐藏文件：<b>{usbReport.unhiddenFiles}</b> 个 · 清除恶意快捷方式：<b>{usbReport.quarantinedMaliciousLnks}</b> 个 · 清除蠕虫自启脚本：<b>{usbReport.quarantinedWormScripts}</b> 个
+                      </div>
+                      {usbReport.recoveredSamples.length > 0 && (
+                        <div className="mono" style={{ marginTop: 4 }}>
+                          已救回目录/图纸样本：{usbReport.recoveredSamples.join(" 、 ")}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </section>
+
+                <section className="card col">
+                  <div className="row-sb">
+                    <div style={{ flex: 1, minWidth: 260 }}>
+                      <div className="row">
+                        <Files size={17} color="#2563eb" />
+                        <b style={{ fontSize: 15.5 }}>📐 图纸与办公默认打开方式（.dwg / .pdf / .zip / .rar / .docx）断裂与劫持修复向导</b>
+                      </div>
+                      <div className="sub" style={{ marginTop: 4 }}>
+                        <b>解决痛点：</b>装过多版本 CAD 或屏蔽/卸载了 <b>360压缩、快压、看图王</b> 后，双击 <code>.dwg</code> 图纸或 <code>.zip / .rar</code> 压缩包变成白图标打不开、报错“被管理员阻止”？自动检测 9 类核心工程文件关联健康度，一键改绑至本机已装的正规 <b>AutoCAD / WPS / Office / 7-Zip / WinRAR</b>。
+                      </div>
+                    </div>
+                    <div className="row">
+                      <button
+                        className="btn btn-o btn-s"
+                        disabled={busy !== ""}
+                        onClick={() => void api.openDefaultAppsPanel("")}
+                      >
+                        <span>打开 Windows 默认应用设置</span>
+                      </button>
+                      <button
+                        className="btn btn-p btn-s"
+                        disabled={busy !== ""}
+                        onClick={() => void runAct("assocLoad", "诊断文件关联失败", async () => {
+                          setAssocList(await api.diagnoseFileAssociations());
+                        })}
+                      >
+                        <RefreshCw size={13} className={busy === "assocLoad" ? "spin" : ""} /><span>重新诊断关联</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {!assocList ? (
+                    <div className="xs">正在扫描本机 .dwg / .pdf / .docx / .xlsx / .zip / .rar 默认关联与已安装办公软件…</div>
+                  ) : (
+                    assocList.map((fa) => {
+                      const isBad = fa.health === "broken" || fa.health === "hijacked";
+                      const badge =
+                        fa.health === "healthy" ? { cls: "b-safe", txt: "✓ 关联正常" }
+                        : fa.health === "hijacked" ? { cls: "b-deep", txt: "⚠️ 绑在已封禁/推广程序" }
+                        : fa.health === "broken" ? { cls: "b-deep", txt: "🔴 关联路径失效" }
+                        : { cls: "b-warn", txt: "未绑定默认程序" };
+                      return (
+                        <div
+                          className="item-box row-sb"
+                          style={{ background: isBad ? "#fef2f2" : "#fff", borderColor: isBad ? "#fecaca" : undefined }}
+                          key={fa.ext}
+                        >
+                          <div style={{ flex: 1, minWidth: 220 }}>
+                            <div className="row">
+                              <b style={{ fontSize: 15 }}>{fa.ext}</b>
+                              <span className="badge b-gray">{fa.category}</span>
+                              <span className={`badge ${badge.cls}`}>{badge.txt}</span>
+                              <span className="xs">当前打开程序：<b>{fa.currentAppName}</b></span>
+                            </div>
+                            <div className="xs" style={{ marginTop: 3, color: isBad ? "#991b1b" : "#475569" }}>{fa.problemDetail}</div>
+                            {fa.currentExePath && <div className="mono">{fa.currentExePath}</div>}
+                          </div>
+                          <div className="row" style={{ flexShrink: 0, flexWrap: "wrap", justifyContent: "flex-end" }}>
+                            {fa.candidates.slice(0, 2).map((cand) => (
+                              <button
+                                key={cand.exePath}
+                                className={`btn btn-s ${isBad ? "btn-p" : "btn-o"}`}
+                                disabled={busy !== ""}
+                                onClick={() => void runAct(`fix_${fa.ext}`, "修复文件关联失败", async () => {
+                                  const next = await api.repairFileAssociation(fa.ext, cand.exePath);
+                                  setAssocList(next);
+                                  setToolMsg(`已将「${fa.ext}」默认关联指向「${cand.name}」并刷新桌面图标缓存！（若 Win11 对 .pdf 弹出确认框，勾选始终使用即可）`);
+                                })}
+                              >
+                                <span>改绑为 {cand.name}</span>
+                              </button>
+                            ))}
+                            <button
+                              className="btn btn-o btn-s"
+                              disabled={busy !== ""}
+                              onClick={() => void api.openDefaultAppsPanel(fa.ext)}
+                            >
+                              <span>系统选择…</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
                   )}
                 </section>
               </>
@@ -2068,6 +2472,51 @@ export const App: React.FC = () => {
 
             {toolSub === "menu_aid" && (
               <>
+                <section className="card col">
+                  <div className="row-sb">
+                    <div style={{ flex: 1, minWidth: 260 }}>
+                      <div className="row">
+                        <Wrench size={17} color="#2563eb" />
+                        <b style={{ fontSize: 15.5 }}>🖨️ 局域网共享打图机报错（0x0000011b / 709 / bc4）& Win11 内网图纸共享盘一键打通</b>
+                        {lanShareInfo && (
+                          <span className={`badge ${lanShareInfo.printRpcFixed && lanShareInfo.smbNasUnlocked ? "b-safe" : "b-warn"}`}>
+                            {lanShareInfo.printRpcFixed && lanShareInfo.smbNasUnlocked ? "✓ 局域网打印与图纸盘已全通" : "可一键打通兼容"}
+                          </span>
+                        )}
+                      </div>
+                      <div className="sub" style={{ marginTop: 4 }}>
+                        <b>解决痛点：</b>① 系统更新后连部门<b>共享打印机/绘图仪报错 <code>0x0000011b / 0x00000709 / 0x00000bc4</code></b> 死活连不上；② <b>Win11（含 24H2）报错“组织的安全策略阻止未经身份验证的来宾访问”</b>导致打不开院内老 NAS 图纸服务器或部门共享文件夹。一键写入微软官方 RPC/SMB 兼容策略并自动重启打印服务即刻打通（随时支持一键恢复系统默认）。
+                      </div>
+                      {lanShareInfo && <div className="xs" style={{ color: "#1e40af", marginTop: 4 }}>当前状态：{lanShareInfo.statusSummary}</div>}
+                    </div>
+                    <div className="row" style={{ flexShrink: 0 }}>
+                      {lanShareInfo && (lanShareInfo.printRpcFixed || lanShareInfo.smbNasUnlocked) && (
+                        <button
+                          className="btn btn-o btn-s"
+                          disabled={busy !== ""}
+                          onClick={() => void runAct("lanReset", "恢复默认共享策略失败", async () => {
+                            setLanShareInfo(await api.setLanPrintShareFix(false));
+                            setToolMsg("已恢复 Windows 默认的打印 RPC 与 SMB 签名安全限制策略。");
+                          })}
+                        >
+                          <RotateCcw size={13} /><span>恢复系统默认</span>
+                        </button>
+                      )}
+                      <button
+                        className="btn btn-p btn-s"
+                        disabled={busy !== "" || Boolean(lanShareInfo?.printRpcFixed && lanShareInfo?.smbNasUnlocked)}
+                        onClick={() => void runAct("lanFix", "打通共享打印与图纸盘失败", async () => {
+                          setLanShareInfo(await api.setLanPrintShareFix(true));
+                          setToolMsg("已一键打通局域网共享打图机 (11b/709/bc4) 与 Win11 内网图纸共享盘访问策略，并已平滑重启打印后台服务！");
+                        })}
+                      >
+                        <Zap size={13} />
+                        <span>{lanShareInfo?.printRpcFixed && lanShareInfo?.smbNasUnlocked ? "✓ 已打通共享打印与图纸盘" : "⚡ 一键打通共享打图机与内网共享盘"}</span>
+                      </button>
+                    </div>
+                  </div>
+                </section>
+
                 <section className="card col">
                   <div>
                     <b style={{ fontSize: 15.5 }}>日常办公四大高频小故障 · 一键自愈急救箱</b>

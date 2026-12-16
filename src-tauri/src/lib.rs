@@ -11,6 +11,7 @@ pub mod scheduler;
 pub mod system;
 pub mod toolkit;
 pub mod updater;
+pub mod worksuite;
 pub mod wps;
 
 use engine::ScanCache;
@@ -354,6 +355,63 @@ async fn sync_rogue_feed(force: bool) -> Result<RogueShieldOverview, String> {
     bg(move || rogue_guard::sync_rogue_feed(force)).await?
 }
 
+#[tauri::command]
+async fn get_lan_print_share_status() -> Result<LanPrintShareStatus, String> {
+    bg(worksuite::get_lan_print_share_status).await
+}
+#[tauri::command]
+async fn set_lan_print_share_fix(enable: bool) -> Result<LanPrintShareStatus, String> {
+    bg(move || worksuite::set_lan_print_share_fix(enable)).await?
+}
+#[tauri::command]
+async fn get_win_update_guard() -> Result<WinUpdateGuardStatus, String> {
+    bg(worksuite::get_win_update_guard_status).await
+}
+#[tauri::command]
+async fn set_win_update_guard(
+    no_auto_reboot: Option<bool>,
+    lock_gpu_drivers: Option<bool>,
+    pause_days: Option<u32>,
+) -> Result<WinUpdateGuardStatus, String> {
+    bg(move || worksuite::set_win_update_guard(no_auto_reboot, lock_gpu_drivers, pause_days)).await?
+}
+#[tauri::command]
+async fn list_usb_drives() -> Result<Vec<UsbDriveInfo>, String> {
+    bg(worksuite::list_removable_usb_drives).await
+}
+#[tauri::command]
+async fn rescue_usb_drive(drive_root: String, immunize: bool) -> Result<UsbRescueReport, String> {
+    bg(move || worksuite::rescue_usb_drive(&drive_root, immunize)).await?
+}
+#[tauri::command]
+async fn get_hosts_shield_status() -> Result<HostsShieldStatus, String> {
+    bg(worksuite::get_hosts_shield_status).await
+}
+#[tauri::command]
+async fn set_hosts_ad_shield(enable: bool) -> Result<HostsShieldStatus, String> {
+    bg(move || worksuite::set_hosts_ad_shield(enable)).await?
+}
+#[tauri::command]
+async fn get_dpi_fixes() -> Result<Vec<DpiFixItem>, String> {
+    bg(worksuite::get_dpi_fixes).await
+}
+#[tauri::command]
+async fn set_exe_dpi_fix(exe_path: String, mode: String) -> Result<Vec<DpiFixItem>, String> {
+    bg(move || worksuite::set_exe_dpi_fix(&exe_path, &mode)).await?
+}
+#[tauri::command]
+async fn diagnose_file_associations() -> Result<Vec<FileAssocItem>, String> {
+    bg(worksuite::diagnose_file_associations).await
+}
+#[tauri::command]
+async fn repair_file_association(ext: String, target_exe: String) -> Result<Vec<FileAssocItem>, String> {
+    bg(move || worksuite::repair_file_association(&ext, &target_exe)).await?
+}
+#[tauri::command]
+async fn open_default_apps_panel(ext: String) -> Result<(), String> {
+    bg(move || worksuite::open_system_default_apps_panel(&ext)).await?
+}
+
 pub fn run_silent_standby_trim() {
     if !system::check_org_permission() { return; }
     powertools::run_headless_standby_trim();
@@ -361,6 +419,10 @@ pub fn run_silent_standby_trim() {
 pub fn run_silent_rogue_shield_apply(payload_path: &str) {
     if !system::check_org_permission() { return; }
     rogue_guard::run_headless_rogue_shield_apply(payload_path);
+}
+pub fn run_silent_worksuite_apply(payload_path: &str) {
+    if !system::check_org_permission() { return; }
+    worksuite::run_headless_worksuite_apply(payload_path);
 }
 
 pub fn run_silent_scheduled_clean() {
@@ -404,6 +466,12 @@ pub fn run() {
             set_rogue_rule, apply_recommended_rogue_shield, restore_all_rogue_shield,
             inspect_installer_file, block_custom_rogue_exe, remove_custom_rogue_block,
             trash_dangerous_installer, sync_rogue_feed,
+            get_lan_print_share_status, set_lan_print_share_fix,
+            get_win_update_guard, set_win_update_guard,
+            list_usb_drives, rescue_usb_drive,
+            get_hosts_shield_status, set_hosts_ad_shield,
+            get_dpi_fixes, set_exe_dpi_fix,
+            diagnose_file_associations, repair_file_association, open_default_apps_panel,
         ])
         .run(tauri::generate_context!())
         .expect("启动 OfficeClean 失败");

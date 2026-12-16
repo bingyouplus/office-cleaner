@@ -20,5 +20,11 @@ fn main() {
         }
         return;
     }
+    if let Some(pos) = args.iter().position(|a| a == "--apply-worksuite") {
+        if let Some(p) = args.get(pos + 1) {
+            office_cleaner_lib::run_silent_worksuite_apply(p);
+        }
+        return;
+    }
     office_cleaner_lib::run();
 }

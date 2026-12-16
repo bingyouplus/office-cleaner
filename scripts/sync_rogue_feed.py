@@ -213,11 +213,35 @@ def is_safe_to_block_cert(filename: str, group: str, subject: str, issuer: str) 
     return False
 
 
-def compute_certs_sha256(certs: list[dict], srp_patterns: list[str], ifeo_exes: list[str]) -> str:
+def compute_certs_sha256(certs: list[dict], srp_patterns: list[str], ifeo_exes: list[str], ad_domains: list[str]) -> str:
     lines = [f"{c['thumbprint']}:{c['derBase64']}" for c in sorted(certs, key=lambda x: x["thumbprint"])]
     lines.extend(f"srp:{p}" for p in sorted(srp_patterns))
     lines.extend(f"ifeo:{e}" for e in sorted(ifeo_exes))
+    lines.extend(f"dom:{d}" for d in sorted(ad_domains))
     return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
+
+
+# 严禁进入 Hosts 屏蔽的办公核心域名关键词（确保 WPS 登录/云文档、微信/企微、百度网盘、微软更新与认证、CAD 授权、政务网 100% 正常！）
+PROTECTED_DOMAIN_KEYWORDS = [
+    "account.", "login.", "passport.", "auth.", "cloud.", "drive.", "kdocs.cn",
+    "weixin.qq.com", "wx.qq.com", "work.weixin", "meeting.tencent", "pan.baidu",
+    "pcs.baidu", "autodesk.", "windowsupdate.", "microsoftonline.", "live.com",
+    "office.com", "office365.", "github.com", "githubusercontent.com", ".gov.cn",
+]
+
+
+def sanitize_ad_domains(raw_domains: list[str]) -> list[str]:
+    out = set()
+    for d in raw_domains:
+        clean = d.strip().lower().strip(".")
+        if not clean or "." not in clean or any(ch in clean for ch in " /:\\\t\r\n#"):
+            continue
+        if clean in ("localhost", "broadcasthost", "local"):
+            continue
+        if any(pk in clean for pk in PROTECTED_DOMAIN_KEYWORDS):
+            continue
+        out.add(clean)
+    return sorted(out)
 
 
 def main() -> int:
@@ -316,26 +340,49 @@ def main() -> int:
         {"keyword": "zhongcheng network", "reason": "检出『重橙特供版 Flash 广告中心』推广组件特征"},
     ]
 
+    raw_ad_domains = [
+        # 1. WPS 纯广告投放与迷你资讯物料下发域名（严格避开 account.wps.cn / drive.wps.cn / kdocs.cn 云文档与登录！）
+        "ad.wps.cn", "ads.wps.cn", "banner.wps.cn", "push.wps.cn", "uad.wps.cn",
+        "mininews.wps.cn", "gou.wps.cn", "adm.wps.cn", "ic.wps.cn", "info.wps.cn",
+        # 2. 搜狗输入法弹窗广告与商业推广域名（不影响词库同步与云输入！）
+        "inte.sogou.com", "inte.sogoucdn.com", "lu.sogoucdn.com", "cpc.sogou.com",
+        "wangmeng.sogou.com", "uranus.sogou.com", "Oscar.sogou.com", "pb.sogou.com",
+        # 3. 2345 / 快压 / 鲁大师 / 毒霸 / 特供版 Flash / 迷你弹窗广告下发域名
+        "popup.2345.com", "wan.2345.com", "mini.2345.com", "update.2345.cn",
+        "ad.ludashi.com", "lds.ludashi.com", "pop.ludashi.com",
+        "pop.duba.net", "inf.duba.net", "ad.docer.com",
+        "mini.flash.cn", "ad.flash.cn", "Helper.flash.cn",
+        "tanwan.com", "pop.tanwan.com",
+        # 4. Windows 桌面/开始菜单纯广告追踪与遥测信标（StevenBlack / Win11Debloat 安全子集，不影响系统更新与商店！）
+        "ads.msn.com", "adnexus.net", "rad.msn.com", "acdn.adnxs.com",
+        "oca.telemetry.microsoft.com", "telemetry.urs.microsoft.com",
+        "vortex-win.data.microsoft.com", "watson.telemetry.microsoft.com",
+    ]
+    ad_domains = sanitize_ad_domains(raw_ad_domains)
+
     core_payload = {
         "schemaVersion": 1,
         "feedVersion": feed_version,
         "syncIntervalDays": 3,
         "upstreamSources": [
             "the1812/Malware-Patch (Certificates & Map)",
+            "StevenBlack/hosts & Win11Debloat (Office-Safe Ad/Telemetry Domains)",
             "OfficeClean 粤建二院办公白名单安全清洗阀",
         ],
         "stats": {
             "blockedCertCount": len(blocked_certs),
             "filteredProtectedCertCount": filtered_protected_count,
             "srpPatternCount": len(extra_srp_patterns),
+            "adDomainCount": len(ad_domains),
         },
         "certs": blocked_certs,
         "extraSrpPatterns": extra_srp_patterns,
         "extraIfeoExes": extra_ifeo_exes,
         "extraDangerKeywords": extra_danger_keywords,
+        "adDomains": ad_domains,
     }
 
-    new_digest = compute_certs_sha256(blocked_certs, extra_srp_patterns, extra_ifeo_exes)
+    new_digest = compute_certs_sha256(blocked_certs, extra_srp_patterns, extra_ifeo_exes, ad_domains)
 
     # 如果现有文件证书与规则内容指纹完全一致，则不重复产生无意义 git 变更
     if out_path.is_file():

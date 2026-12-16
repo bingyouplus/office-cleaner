@@ -629,6 +629,86 @@ pub struct InstallerInspectReport {
     pub can_custom_block: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LanPrintShareStatus {
+    pub print_rpc_fixed: bool,
+    pub smb_nas_unlocked: bool,
+    pub status_summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WinUpdateGuardStatus {
+    pub no_auto_reboot: bool,
+    pub lock_gpu_drivers: bool,
+    pub paused_until: String,
+    pub is_paused: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsbDriveInfo {
+    pub mount_point: String,
+    pub label: String,
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+    pub immunized: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsbRescueReport {
+    pub drive: String,
+    pub unhidden_folders: usize,
+    pub unhidden_files: usize,
+    pub quarantined_malicious_lnks: usize,
+    pub quarantined_worm_scripts: usize,
+    pub immunized: bool,
+    pub recovered_samples: Vec<String>,
+    pub summary_msg: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostsShieldStatus {
+    pub active: bool,
+    pub blocked_domain_count: usize,
+    pub available_domain_count: usize,
+    pub custom_intranet_lines: usize,
+    pub feed_version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DpiFixItem {
+    pub exe_path: String,
+    pub exe_name: String,
+    pub mode: String, // "gdi_enhanced" | "app_aware"
+    pub mode_label: String,
+    pub exists_on_disk: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssocCandidateApp {
+    pub name: String,
+    pub exe_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileAssocItem {
+    pub ext: String,
+    pub category: String,
+    pub prog_id: String,
+    pub current_app_name: String,
+    pub current_exe_path: String,
+    pub health: String, // "healthy" | "broken" | "hijacked" | "unassigned"
+    pub problem_detail: String,
+    pub candidates: Vec<AssocCandidateApp>,
+}
+
 pub fn resolve_data_dir() -> (PathBuf, bool) {
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
         if dir.join("portable.flag").exists() {
