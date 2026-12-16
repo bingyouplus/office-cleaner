@@ -20,17 +20,19 @@ const IFEO_BASE_SUBKEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Im
 #[cfg(target_os = "windows")]
 const DEFENDER_POLICY_SUBKEY: &str = r"SOFTWARE\Policies\Microsoft\Windows Defender";
 #[cfg(target_os = "windows")]
-const SRP_BASE_SUBKEY: &str = r"SOFTWARE\Policies\Microsoft\Windows\Safer\CodeIdentifiers";
+const DISALLOW_RUN_PARENT_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
 #[cfg(target_os = "windows")]
-const SRP_PATHS_SUBKEY: &str = r"SOFTWARE\Policies\Microsoft\Windows\Safer\CodeIdentifiers\0\Paths";
+const DISALLOW_RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\DisallowRun";
+#[cfg(target_os = "windows")]
+const LEGACY_SRP_BASE_SUBKEY: &str = r"SOFTWARE\Policies\Microsoft\Windows\Safer\CodeIdentifiers";
+#[cfg(target_os = "windows")]
+const LEGACY_SRP_PATHS_SUBKEY: &str = r"SOFTWARE\Policies\Microsoft\Windows\Safer\CodeIdentifiers\0\Paths";
 #[cfg(target_os = "windows")]
 const SHIELD_MARKER_NAME: &str = "OfficeCleanShield";
 #[cfg(target_os = "windows")]
-const SRP_INIT_MARKER_NAME: &str = "OfficeCleanSrpManaged";
+const DISALLOW_INIT_MARKER_NAME: &str = "OfficeCleanDisallowManaged";
 #[cfg(target_os = "windows")]
 const SILENT_NOOP_STUB: &str = r"C:\Windows\System32\rundll32.exe";
-#[cfg(target_os = "windows")]
-const SAFER_LEVELID_FULLYTRUSTED: u32 = 0x0004_0000;
 
 const BUILTIN_FEED_JSON: &str = include_str!("../../rules/officeclean-rogue-feed.json");
 const FEED_SYNC_INTERVAL_SECS: i64 = 3 * 86_400; // 3 天（72 小时）自动静默热同步周期
@@ -924,9 +926,10 @@ const BUILTIN_ROGUE_SPECS: &[BuiltinRogueRuleSpec] = &[
         description: "通过 SRP 通配符与全套安装器/托盘进程内核封锁，在双击安装包或被第三方软件静默捆绑拉起时直接禁止安装；精准放行 360 安全/极速浏览器，不影响住建审图系统与网银 U 盾使用。",
         detect_tokens: &["360safe"],
         exes: &[
-            "360SafeSetup.exe", "Inst360Safe.exe", "360SoftMgrSetup.exe", "360safe.exe",
-            "360tray.exe", "zhudongfangyu.exe", "360SoftMgr.exe", "360sd.exe", "360rp.exe",
-            "360rps.exe", "LiveUpdate360.exe", "360DesktopLite.exe", "360NewsMini.exe",
+            "360SafeSetup.exe", "360SafeInst.exe", "Inst360Safe.exe", "360SoftMgrSetup.exe",
+            "SoftMgrInst.exe", "360safe.exe", "360tray.exe", "zhudongfangyu.exe",
+            "360SoftMgr.exe", "360sd.exe", "360rp.exe", "360rps.exe", "LiveUpdate360.exe",
+            "360DesktopLite.exe", "360NewsMini.exe",
         ],
         srp_patterns: &[
             "*360safesetup*.exe", "*360safe_setup*.exe", "*inst360safe*.exe",
@@ -943,7 +946,8 @@ const BUILTIN_ROGUE_SPECS: &[BuiltinRogueRuleSpec] = &[
         description: "通配阻断任意版本号的 360 压缩安装包 (*360zip*.exe) 及主程序弹窗模块，防止捆绑带入全家桶。（提示：如本机旧图纸曾关联 360 压缩，屏蔽后请改用正规无广告的 7-Zip 或 WinRAR 打开）",
         detect_tokens: &["360zip"],
         exes: &[
-            "360zip_setup.exe", "360zipSetup.exe", "360zip.exe", "360zipUpdate.exe", "360zipPop.exe",
+            "360zip_setup.exe", "360zipSetup.exe", "360zipInst.exe", "360zipLoader.exe",
+            "360zip.exe", "360zipUpdate.exe", "360zipPop.exe",
         ],
         srp_patterns: &["*360zip*.exe"],
         cert_groups: &[],
@@ -990,8 +994,9 @@ const BUILTIN_ROGUE_SPECS: &[BuiltinRogueRuleSpec] = &[
         description: "采用 SRP 通配 (*qqpcmgr*.exe) + 全套安装器与核心服务 IFEO 精准封死电脑管家捆绑安装，绝不触碰腾讯共享证书，确保微信、企业微信、QQ、腾讯会议 100% 正常使用。",
         detect_tokens: &["qqpcmgr"],
         exes: &[
-            "QQPCMgrSetup.exe", "QQPCPatch.exe", "QQPCMgr.exe", "QQPCTray.exe",
-            "QQPCRTP.exe", "QQPCRealTimeSpeedup.exe", "QQPCNetFlow.exe", "QMDeskTopGC.exe",
+            "QQPCMgrSetup.exe", "QQPCMgr_Setup.exe", "QQPCMgrInstall.exe", "QQPCPatch.exe",
+            "QQPCMgr.exe", "QQPCTray.exe", "QQPCRTP.exe", "QQPCRealTimeSpeedup.exe",
+            "QQPCNetFlow.exe", "QMDeskTopGC.exe",
         ],
         srp_patterns: &["*qqpcmgr*.exe", "*pcmgr_setup*.exe"],
         cert_groups: &[],
@@ -1156,42 +1161,79 @@ pub fn is_exe_ifeo_blocked_by_us(exe_name: &str) -> bool {
     }
 }
 
-pub fn is_srp_pattern_blocked_by_us(pattern: &str) -> bool {
+pub fn is_disallow_run_blocked_by_us(exe_name: &str) -> bool {
     #[cfg(target_os = "windows")]
     {
-        let guid = srp_guid_for_pattern(pattern);
-        let sub = format!(r"{SRP_PATHS_SUBKEY}\{guid}");
-        let has_desc = matches!(win_reg::query_value(HiveKind::Hklm, &sub, "Description"), SavedRegVal::Sz(s) if s.starts_with("OfficeCleanShield"));
-        let has_item = matches!(win_reg::query_value(HiveKind::Hklm, &sub, "ItemData"), SavedRegVal::Sz(s) if !s.trim().is_empty());
-        return has_desc && has_item;
+        let key_name = format!("OC_{exe_name}");
+        return matches!(win_reg::query_value(HiveKind::Hkcu, DISALLOW_RUN_SUBKEY, &key_name), SavedRegVal::Sz(s) if !s.trim().is_empty());
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = pattern;
+        let _ = exe_name;
         false
     }
 }
 
-fn is_any_our_srp_active() -> bool {
+fn is_any_our_disallow_run_active() -> bool {
     #[cfg(target_os = "windows")]
     {
-        for sub_guid in win_reg::enum_subkeys(HiveKind::Hklm, SRP_PATHS_SUBKEY) {
-            let sub = format!(r"{SRP_PATHS_SUBKEY}\{sub_guid}");
-            if matches!(win_reg::query_value(HiveKind::Hklm, &sub, "Description"), SavedRegVal::Sz(s) if s.starts_with("OfficeCleanShield")) {
-                return true;
+        return win_reg::enum_string_values(HiveKind::Hkcu, DISALLOW_RUN_SUBKEY)
+            .iter()
+            .any(|(k, _)| k.starts_with("OC_"));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+fn apply_user_disallow_run(to_block: &[String], to_unblock: &[String], clear_all: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        if !to_block.is_empty() {
+            if matches!(win_reg::query_value(HiveKind::Hkcu, DISALLOW_RUN_PARENT_SUBKEY, "DisallowRun"), SavedRegVal::Missing) {
+                let _ = win_reg::write_value(HiveKind::Hkcu, DISALLOW_RUN_PARENT_SUBKEY, DISALLOW_INIT_MARKER_NAME, &SavedRegVal::Sz("1".into()));
+            }
+            let _ = win_reg::write_value(HiveKind::Hkcu, DISALLOW_RUN_PARENT_SUBKEY, "DisallowRun", &SavedRegVal::Dword(1));
+            for exe in to_block {
+                let clean = exe.trim();
+                if is_safe_exe_to_block(clean) {
+                    let _ = win_reg::write_value(HiveKind::Hkcu, DISALLOW_RUN_SUBKEY, &format!("OC_{clean}"), &SavedRegVal::Sz(clean.into()));
+                }
             }
         }
+        if clear_all {
+            for (k, _) in win_reg::enum_string_values(HiveKind::Hkcu, DISALLOW_RUN_SUBKEY) {
+                if k.starts_with("OC_") {
+                    let _ = win_reg::write_value(HiveKind::Hkcu, DISALLOW_RUN_SUBKEY, &k, &SavedRegVal::Missing);
+                }
+            }
+        } else {
+            for exe in to_unblock {
+                let clean = exe.trim();
+                let _ = win_reg::write_value(HiveKind::Hkcu, DISALLOW_RUN_SUBKEY, &format!("OC_{clean}"), &SavedRegVal::Missing);
+            }
+        }
+        if (!to_unblock.is_empty() || clear_all)
+            && win_reg::enum_string_values(HiveKind::Hkcu, DISALLOW_RUN_SUBKEY).is_empty()
+            && matches!(win_reg::query_value(HiveKind::Hkcu, DISALLOW_RUN_PARENT_SUBKEY, DISALLOW_INIT_MARKER_NAME), SavedRegVal::Sz(_))
+        {
+            let _ = win_reg::delete_subkey(HiveKind::Hkcu, DISALLOW_RUN_SUBKEY);
+            let _ = win_reg::write_value(HiveKind::Hkcu, DISALLOW_RUN_PARENT_SUBKEY, "DisallowRun", &SavedRegVal::Missing);
+            let _ = win_reg::write_value(HiveKind::Hkcu, DISALLOW_RUN_PARENT_SUBKEY, DISALLOW_INIT_MARKER_NAME, &SavedRegVal::Missing);
+        }
     }
-    false
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (to_block, to_unblock, clear_all);
+    }
 }
 
 fn is_rule_currently_active(spec: &BuiltinRogueRuleSpec, _feed: &RogueFeedData) -> bool {
     if spec.is_pua_switch {
         return is_pua_protection_enabled();
     }
-    let ifeo_ok = !spec.exes.is_empty() && spec.exes.iter().all(|e| is_exe_ifeo_blocked_by_us(e));
-    let srp_ok = spec.srp_patterns.iter().all(|p| is_srp_pattern_blocked_by_us(p));
-    ifeo_ok && srp_ok
+    !spec.exes.is_empty() && spec.exes.iter().all(|e| is_exe_ifeo_blocked_by_us(e))
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1262,37 +1304,10 @@ fn execute_rogue_elevation_direct(payload: &RogueElevationPayload) -> Result<(),
             }
         }
 
-        // 4. Windows 原生 SRP (Safer\CodeIdentifiers) 安装前通配文件名阻断策略
-        if !payload.srp_to_block.is_empty() {
-            // 铁律：确保 DefaultLevel = 0x00040000 (FullyTrusted 默认全部放行！)，仅阻断明确列入 0\Paths 的流氓安装包！
-            if matches!(win_reg::query_value(HiveKind::Hklm, SRP_BASE_SUBKEY, "DefaultLevel"), SavedRegVal::Missing) {
-                win_reg::write_value(HiveKind::Hklm, SRP_BASE_SUBKEY, "DefaultLevel", &SavedRegVal::Dword(SAFER_LEVELID_FULLYTRUSTED))?;
-                win_reg::write_value(HiveKind::Hklm, SRP_BASE_SUBKEY, "TransparentEnabled", &SavedRegVal::Dword(1))?;
-                win_reg::write_value(HiveKind::Hklm, SRP_BASE_SUBKEY, "PolicyScope", &SavedRegVal::Dword(0))?;
-                win_reg::write_value(HiveKind::Hklm, SRP_BASE_SUBKEY, "AuthenticodeEnabled", &SavedRegVal::Dword(0))?;
-                let _ = win_reg::write_value(HiveKind::Hklm, SRP_BASE_SUBKEY, SRP_INIT_MARKER_NAME, &SavedRegVal::Sz("1".into()));
-            } else if matches!(win_reg::query_value(HiveKind::Hklm, SRP_BASE_SUBKEY, SRP_INIT_MARKER_NAME), SavedRegVal::Sz(_)) {
-                win_reg::write_value(HiveKind::Hklm, SRP_BASE_SUBKEY, "DefaultLevel", &SavedRegVal::Dword(SAFER_LEVELID_FULLYTRUSTED))?;
-                win_reg::write_value(HiveKind::Hklm, SRP_BASE_SUBKEY, "TransparentEnabled", &SavedRegVal::Dword(1))?;
-            }
-
-            for pat in &payload.srp_to_block {
-                let clean = pat.trim();
-                if !is_safe_srp_pattern(clean) {
-                    continue;
-                }
-                let guid = srp_guid_for_pattern(clean);
-                let sub = format!(r"{SRP_PATHS_SUBKEY}\{guid}");
-                win_reg::write_value(HiveKind::Hklm, &sub, "ItemData", &SavedRegVal::Sz(clean.into()))?;
-                win_reg::write_value(HiveKind::Hklm, &sub, "SaferFlags", &SavedRegVal::Dword(0))?;
-                win_reg::write_value(HiveKind::Hklm, &sub, "Description", &SavedRegVal::Sz(SHIELD_MARKER_NAME.into()))?;
-                let _ = win_reg::write_value(HiveKind::Hklm, &sub, "LastModified", &SavedRegVal::Binary(vec![0u8; 8]));
-            }
-        }
-
+        // 4. 兼容清理早期测试版可能留存的 Safer\CodeIdentifiers 项（避免 Windows wldp.dll 将 PowerShell 降级为受限语言模式！）
         if payload.clear_all_our_srp {
-            for sub_guid in win_reg::enum_subkeys(HiveKind::Hklm, SRP_PATHS_SUBKEY) {
-                let sub = format!(r"{SRP_PATHS_SUBKEY}\{sub_guid}");
+            for sub_guid in win_reg::enum_subkeys(HiveKind::Hklm, LEGACY_SRP_PATHS_SUBKEY) {
+                let sub = format!(r"{LEGACY_SRP_PATHS_SUBKEY}\{sub_guid}");
                 if matches!(win_reg::query_value(HiveKind::Hklm, &sub, "Description"), SavedRegVal::Sz(s) if s.starts_with("OfficeCleanShield")) {
                     let _ = win_reg::write_value(HiveKind::Hklm, &sub, "ItemData", &SavedRegVal::Missing);
                     let _ = win_reg::write_value(HiveKind::Hklm, &sub, "SaferFlags", &SavedRegVal::Missing);
@@ -1301,32 +1316,17 @@ fn execute_rogue_elevation_direct(payload: &RogueElevationPayload) -> Result<(),
                     let _ = win_reg::delete_subkey(HiveKind::Hklm, &sub);
                 }
             }
-        } else {
-            for pat in &payload.srp_to_unblock {
-                let guid = srp_guid_for_pattern(pat.trim());
-                let sub = format!(r"{SRP_PATHS_SUBKEY}\{guid}");
-                if matches!(win_reg::query_value(HiveKind::Hklm, &sub, "Description"), SavedRegVal::Sz(s) if s.starts_with("OfficeCleanShield")) {
-                    let _ = win_reg::write_value(HiveKind::Hklm, &sub, "ItemData", &SavedRegVal::Missing);
-                    let _ = win_reg::write_value(HiveKind::Hklm, &sub, "SaferFlags", &SavedRegVal::Missing);
-                    let _ = win_reg::write_value(HiveKind::Hklm, &sub, "Description", &SavedRegVal::Missing);
-                    let _ = win_reg::write_value(HiveKind::Hklm, &sub, "LastModified", &SavedRegVal::Missing);
-                    let _ = win_reg::delete_subkey(HiveKind::Hklm, &sub);
-                }
+            if win_reg::enum_subkeys(HiveKind::Hklm, LEGACY_SRP_PATHS_SUBKEY).is_empty()
+                && matches!(win_reg::query_value(HiveKind::Hklm, LEGACY_SRP_BASE_SUBKEY, "OfficeCleanSrpManaged"), SavedRegVal::Sz(_))
+            {
+                let _ = win_reg::delete_subkey(HiveKind::Hklm, LEGACY_SRP_PATHS_SUBKEY);
+                let _ = win_reg::delete_subkey(HiveKind::Hklm, r"SOFTWARE\Policies\Microsoft\Windows\Safer\CodeIdentifiers\0");
+                let _ = win_reg::write_value(HiveKind::Hklm, LEGACY_SRP_BASE_SUBKEY, "TransparentEnabled", &SavedRegVal::Missing);
+                let _ = win_reg::write_value(HiveKind::Hklm, LEGACY_SRP_BASE_SUBKEY, "DefaultLevel", &SavedRegVal::Missing);
+                let _ = win_reg::write_value(HiveKind::Hklm, LEGACY_SRP_BASE_SUBKEY, "PolicyScope", &SavedRegVal::Missing);
+                let _ = win_reg::write_value(HiveKind::Hklm, LEGACY_SRP_BASE_SUBKEY, "AuthenticodeEnabled", &SavedRegVal::Missing);
+                let _ = win_reg::write_value(HiveKind::Hklm, LEGACY_SRP_BASE_SUBKEY, "OfficeCleanSrpManaged", &SavedRegVal::Missing);
             }
-        }
-
-        // 若 0\Paths 已无任何规则且根键由本软件初始化，彻底还原 Safer 根键，保持注册表零残留！
-        if (!payload.srp_to_unblock.is_empty() || payload.clear_all_our_srp)
-            && win_reg::enum_subkeys(HiveKind::Hklm, SRP_PATHS_SUBKEY).is_empty()
-            && matches!(win_reg::query_value(HiveKind::Hklm, SRP_BASE_SUBKEY, SRP_INIT_MARKER_NAME), SavedRegVal::Sz(_))
-        {
-            let _ = win_reg::delete_subkey(HiveKind::Hklm, SRP_PATHS_SUBKEY);
-            let _ = win_reg::delete_subkey(HiveKind::Hklm, r"SOFTWARE\Policies\Microsoft\Windows\Safer\CodeIdentifiers\0");
-            let _ = win_reg::write_value(HiveKind::Hklm, SRP_BASE_SUBKEY, "TransparentEnabled", &SavedRegVal::Missing);
-            let _ = win_reg::write_value(HiveKind::Hklm, SRP_BASE_SUBKEY, "DefaultLevel", &SavedRegVal::Missing);
-            let _ = win_reg::write_value(HiveKind::Hklm, SRP_BASE_SUBKEY, "PolicyScope", &SavedRegVal::Missing);
-            let _ = win_reg::write_value(HiveKind::Hklm, SRP_BASE_SUBKEY, "AuthenticodeEnabled", &SavedRegVal::Missing);
-            let _ = win_reg::write_value(HiveKind::Hklm, SRP_BASE_SUBKEY, SRP_INIT_MARKER_NAME, &SavedRegVal::Missing);
         }
 
         return Ok(());
@@ -1395,7 +1395,7 @@ pub fn get_rogue_shield_overview() -> RogueShieldOverview {
 
     let all_feed_tps: Vec<String> = feed.certs.iter().map(|c| c.thumbprint.clone()).collect();
     let cert_blocked_active = win_cert::count_disallowed_in_set(&all_feed_tps);
-    let srp_active = is_any_our_srp_active();
+    let srp_active = is_any_our_disallow_run_active();
 
     let mut rules = Vec::new();
     let mut must_block_total = 0usize;
@@ -1527,19 +1527,21 @@ pub fn set_rogue_rule_state(rule_id: &str, block: bool) -> Result<RogueShieldOve
     save_feed_meta(&meta);
 
     let exes: Vec<String> = spec.exes.iter().map(|s| (*s).to_string()).collect();
-    let srps: Vec<String> = spec.srp_patterns.iter().map(|s| (*s).to_string()).collect();
+    if block {
+        apply_user_disallow_run(&exes, &[], false);
+    } else {
+        apply_user_disallow_run(&[], &exes, false);
+    }
 
     let payload = if block {
         RogueElevationPayload {
             exes_to_block: exes,
-            srp_to_block: srps,
             certs_der_b64_to_block: certs_b64_block,
             ..Default::default()
         }
     } else {
         RogueElevationPayload {
             exes_to_unblock: exes,
-            srp_to_unblock: srps,
             certs_sha1_to_unblock: certs_sha1_unblock,
             ..Default::default()
         }
@@ -1589,12 +1591,14 @@ pub fn apply_recommended_rogue_shield() -> Result<RogueShieldOverview, String> {
         }
     }
 
+    apply_user_disallow_run(&exes_to_block, &[], false);
+
     let payload = RogueElevationPayload {
         exes_to_block,
         srp_to_block,
         certs_der_b64_to_block: certs_b64,
         set_pua: Some(true),
-        ..Default::default()
+        clear_all_our_srp: true,
     };
     dispatch_rogue_elevation_payload(&payload)?;
     Ok(get_rogue_shield_overview())
@@ -1635,6 +1639,7 @@ pub fn restore_all_rogue_shield() -> Result<RogueShieldOverview, String> {
     for tp in &sha1_to_remove {
         win_cert::unblock_thumbprint_from_disallowed(tp);
     }
+    apply_user_disallow_run(&[], &exes_to_unblock, true);
     save_feed_meta(&meta);
 
     let payload = RogueElevationPayload {
@@ -1890,13 +1895,14 @@ pub fn inspect_installer_file(file_path: &str) -> Result<InstallerInspectReport,
         .iter()
         .flat_map(|s| s.srp_patterns.iter().copied())
         .chain(feed.extra_srp_patterns.iter().map(String::as_str))
-        .any(|pat| wildcard_match_ascii(&pat.to_ascii_lowercase(), &fname_low) && is_srp_pattern_blocked_by_us(pat));
+        .any(|pat| wildcard_match_ascii(&pat.to_ascii_lowercase(), &fname_low) && is_any_our_disallow_run_active());
 
     let feed_cert_hit = !auth.thumbprint_hex.is_empty()
         && feed.certs.iter().any(|c| c.thumbprint.eq_ignore_ascii_case(&auth.thumbprint_hex));
 
     let cert_already_blocked = (!auth.thumbprint_hex.is_empty() && win_cert::is_thumbprint_disallowed(&auth.thumbprint_hex))
         || is_exe_ifeo_blocked_by_us(&file_name)
+        || is_disallow_run_blocked_by_us(&file_name)
         || srp_hit;
 
     let strings_low = extract_printable_strings_lower(&sample);
@@ -2228,79 +2234,10 @@ mod tests {
     }
 
     #[test]
-    fn test_live_windows_3layer_disallowed_srp_safer_and_ifeo_kernel() {
+    fn test_live_windows_3layer_disallowed_explorer_and_ifeo_kernel() {
         #[cfg(target_os = "windows")]
         {
-            use std::ffi::OsStr;
-            use std::os::windows::ffi::OsStrExt;
             use std::os::windows::process::CommandExt;
-
-            // Win32 advapi32!SaferIdentifyLevel & SaferCloseLevel 内核级 SRP 判定实机绑定验证！
-            const SAFER_CRITERIA_IMAGEPATH: u32 = 0x00001;
-            const SAFER_LEVELID_DISALLOWED: u32 = 0;
-
-            #[repr(C)]
-            struct SaferCodePropertiesV1 {
-                cb_size: u32,
-                dw_check_flags: u32,
-                image_path: *const u16,
-                h_image_file_handle: isize,
-                url_zone_id: u32,
-                image_hash: [u8; 64],
-                dw_image_hash_size: u32,
-                image_size: i64,
-                alg_id: u32,
-                p_byte_block: *const u8,
-                h_wnd_parent: isize,
-                dw_wvt_ui_choice: u32,
-            }
-
-            #[link(name = "advapi32")]
-            extern "system" {
-                fn SaferIdentifyLevel(
-                    num_props: u32,
-                    code_props: *const SaferCodePropertiesV1,
-                    p_level_handle: *mut isize,
-                    reserved: *const u8,
-                ) -> i32;
-                fn SaferGetLevelInformation(
-                    level_handle: isize,
-                    dw_info_type: u32, // 1 = SaferObjectLevelId
-                    lp_query_buffer: *mut u32,
-                    dw_in_buffer_size: u32,
-                    lpdw_out_buffer_size: *mut u32,
-                ) -> i32;
-                fn SaferCloseLevel(level_handle: isize) -> i32;
-            }
-
-            fn query_kernel_safer_level_id(path_str: &str) -> Option<u32> {
-                let wide: Vec<u16> = OsStr::new(path_str).encode_wide().chain(std::iter::once(0)).collect();
-                let prop = SaferCodePropertiesV1 {
-                    cb_size: std::mem::size_of::<SaferCodePropertiesV1>() as u32,
-                    dw_check_flags: SAFER_CRITERIA_IMAGEPATH,
-                    image_path: wide.as_ptr(),
-                    h_image_file_handle: 0,
-                    url_zone_id: 0,
-                    image_hash: [0u8; 64],
-                    dw_image_hash_size: 0,
-                    image_size: 0,
-                    alg_id: 0,
-                    p_byte_block: std::ptr::null(),
-                    h_wnd_parent: 0,
-                    dw_wvt_ui_choice: 0,
-                };
-                unsafe {
-                    let mut h_level: isize = 0;
-                    if SaferIdentifyLevel(1, &prop, &mut h_level, std::ptr::null()) == 0 || h_level == 0 {
-                        return None;
-                    }
-                    let mut level_id: u32 = 0xFFFF_FFFF;
-                    let mut out_sz: u32 = 0;
-                    let ok = SaferGetLevelInformation(h_level, 1, &mut level_id, 4, &mut out_sz);
-                    let _ = SaferCloseLevel(h_level);
-                    if ok != 0 { Some(level_id) } else { None }
-                }
-            }
 
             // 1) 验证系统 explorer.exe 绝不可拉黑
             let sys_root = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()));
@@ -2323,35 +2260,26 @@ mod tests {
             win_cert::unblock_thumbprint_from_disallowed(&real_sha1);
             assert!(!win_cert::is_thumbprint_disallowed(&real_sha1), "解除后流氓证书必须从 Disallowed 库彻底清除");
 
+            // 3) 第二层真机验证：Explorer DisallowRun 双击阻断层写入与清理，并验证 100% 不影响 PowerShell FullLanguage 模式！
+            let sim_disallow = vec!["OcSim360ZipSetup.exe".to_string()];
+            apply_user_disallow_run(&sim_disallow, &[], false);
+            assert!(is_disallow_run_blocked_by_us("OcSim360ZipSetup.exe"));
+
+            let ps_mode = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", "$ExecutionContext.SessionState.LanguageMode"])
+                .creation_flags(0x0800_0000)
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&ps_mode.stdout).trim(),
+                "FullLanguage",
+                "流氓阻断盾绝对不能将系统 PowerShell 降级为 ConstrainedLanguage 受限模式！"
+            );
+
+            apply_user_disallow_run(&[], &sim_disallow, false);
+            assert!(!is_disallow_run_blocked_by_us("OcSim360ZipSetup.exe"));
+
             if is_process_elevated() {
-                // 3) 第二层真机验证：写入 SRP 通配规则 `*ocsim360zip*.exe`，调用 Windows advapi32!SaferIdentifyLevel 实测：
-                //    带版本号后缀的 `ocsim360zip_setup_4.0.1520.exe` 必须返回 DISALLOWED (0)；
-                //    而 `360chrome_13.5.exe`、`wps_setup.exe`、`explorer.exe` 必须 100% 返回 FULLYTRUSTED (0x40000)！
-                let test_pat = "*ocsim360zip*.exe".to_string();
-                let srp_apply = RogueElevationPayload {
-                    srp_to_block: vec![test_pat.clone()],
-                    ..Default::default()
-                };
-                execute_rogue_elevation_direct(&srp_apply).unwrap();
-                assert!(is_srp_pattern_blocked_by_us(&test_pat));
-
-                if let Some(lvl_blocked) = query_kernel_safer_level_id(r"C:\Temp\ocsim360zip_setup_4.0.1520.exe") {
-                    assert_eq!(lvl_blocked, SAFER_LEVELID_DISALLOWED, "SRP 通配规则必须在安装前将带版本号的 360压缩模拟包判定为 DISALLOWED(0)");
-                }
-                if let Some(lvl_360browser) = query_kernel_safer_level_id(r"C:\Temp\360chrome_13.5_official.exe") {
-                    assert_eq!(lvl_360browser, SAFER_LEVELID_FULLYTRUSTED, "360浏览器安装包必须 100% 保持 FULLYTRUSTED 放行");
-                }
-                if let Some(lvl_wps) = query_kernel_safer_level_id(r"C:\Temp\WPS_Office_Setup_12.1.exe") {
-                    assert_eq!(lvl_wps, SAFER_LEVELID_FULLYTRUSTED, "WPS Office 安装包必须 100% 保持 FULLYTRUSTED 放行");
-                }
-
-                let srp_remove = RogueElevationPayload {
-                    srp_to_unblock: vec![test_pat.clone()],
-                    ..Default::default()
-                };
-                execute_rogue_elevation_direct(&srp_remove).unwrap();
-                assert!(!is_srp_pattern_blocked_by_us(&test_pat));
-
                 // 4) 第三层真机验证：IFEO 内核启动拦截（模拟流氓安装器 / WPS 独立广告弹窗子进程阻断与无损还原）
                 let sim_dir = std::env::temp_dir().join(format!("oc_ifeo_live_{}", std::process::id()));
                 let _ = fs::remove_dir_all(&sim_dir);
