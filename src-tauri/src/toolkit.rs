@@ -1649,7 +1649,7 @@ mod tests {
                     "-NoProfile",
                     "-NonInteractive",
                     "-Command",
-                    "$f = [System.IO.File]::Open($env:OC_LOCK_FILE, 'Open', 'ReadWrite', 'None'); [System.IO.File]::WriteAllText($env:OC_READY_FILE, '1'); Start-Sleep -Seconds 30",
+                    "$f = [System.IO.File]::Open($env:OC_LOCK_FILE, 'Open', 'ReadWrite', 'None'); [System.IO.File]::WriteAllText($env:OC_READY_FILE, '1'); Start-Sleep -Seconds 60",
                 ])
                 .env("OC_LOCK_FILE", &locked_dwg)
                 .env("OC_READY_FILE", &ready_flag)
@@ -1658,7 +1658,7 @@ mod tests {
                 .expect("启动模拟占用子进程失败");
             let child_pid = child.id();
 
-            for _ in 0..50 {
+            for _ in 0..180 {
                 if ready_flag.exists() { break; }
                 std::thread::sleep(Duration::from_millis(120));
             }
