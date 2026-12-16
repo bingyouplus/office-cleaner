@@ -1111,31 +1111,37 @@ mod tests {
 
                 let rogue_exe_name = format!("OcSim2345Bundle_{}.exe", std::process::id());
                 let rogue_exe_path = sim_dir.join(&rogue_exe_name);
-                let payload_flag = sim_dir.join("rogue_silently_installed.flag");
-                fs::copy(sys_root.join(r"System32\cmd.exe"), &rogue_exe_path).unwrap();
+                fs::copy(sys_root.join(r"System32\hostname.exe"), &rogue_exe_path).unwrap();
+
+                // 基准验证：拦截前该程序可以正常启动并输出主机名
+                let baseline = std::process::Command::new(&rogue_exe_path)
+                    .creation_flags(0x0800_0000)
+                    .output()
+                    .expect("拦截前模拟程序应能正常启动");
+                assert!(!baseline.stdout.trim_ascii().is_empty());
 
                 // 开启内核免疫拦截该模拟流氓安装器
                 apply_ifeo_and_pua_batch(std::slice::from_ref(&rogue_exe_name), &[], None).unwrap();
                 assert!(is_exe_ifeo_blocked_by_us(&rogue_exe_name));
 
-                // 尝试运行该“流氓安装器”释放恶意标记文件 -> 必须被 Windows 内核在启动瞬间直接掐断，payload_flag 绝不能生成！
-                let _ = std::process::Command::new(&rogue_exe_path)
-                    .args(["/C", &format!("echo PWNED > \"{}\"", payload_flag.display())])
+                // 尝试运行该“流氓安装器” -> 必须被 Windows 内核在启动瞬间直接掐断重定向，自身代码 1 字节都不能执行！
+                let blocked_out = std::process::Command::new(&rogue_exe_path)
                     .creation_flags(0x0800_0000)
-                    .output();
+                    .output()
+                    .unwrap();
                 assert!(
-                    !payload_flag.exists(),
-                    "开启流氓免疫盾后，被拦截的安装器必须被 Windows 内核阻断，绝不能执行任何指令！"
+                    blocked_out.stdout.trim_ascii().is_empty(),
+                    "开启流氓免疫盾后，被拦截的安装器必须被 Windows 内核阻断，绝不能执行原程序逻辑！"
                 );
 
-                // 一键解除该项免疫 -> 再次运行必须恢复正常执行！
+                // 一键解除该项免疫 -> 再次运行必须 100% 恢复原程序输出！
                 apply_ifeo_and_pua_batch(&[], std::slice::from_ref(&rogue_exe_name), None).unwrap();
                 assert!(!is_exe_ifeo_blocked_by_us(&rogue_exe_name));
-                let _ = std::process::Command::new(&rogue_exe_path)
-                    .args(["/C", &format!("echo RESTORED > \"{}\"", payload_flag.display())])
+                let restored_out = std::process::Command::new(&rogue_exe_path)
                     .creation_flags(0x0800_0000)
-                    .output();
-                assert!(payload_flag.exists(), "解除免疫后程序必须 100% 恢复正常启动执行！");
+                    .output()
+                    .unwrap();
+                assert_eq!(restored_out.stdout, baseline.stdout, "解除免疫后程序必须 100% 恢复正常启动执行！");
 
                 let _ = fs::remove_dir_all(&sim_dir);
             }
