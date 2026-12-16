@@ -206,8 +206,9 @@ export const App: React.FC = () => {
           refreshOptimizer(),
           api.getAwakeStatus().then(setAwakeInfo).catch(() => {}),
         ]);
-        // 后台异步无感检查 GitHub 最新版本（内网断网环境 3~4 秒自动静默跳过，绝不弹窗报错）
+        // 后台异步无感检查 GitHub 最新版本 & 每 3 天自动静默热同步开源流氓证书/特征信源（内网离线环境自动静默兜底，绝不弹窗报错）
         void api.checkAppUpdate().then(setUpdateInfo).catch(() => {});
+        void api.syncRogueFeed(false).then(setRogueInfo).catch(() => {});
       } catch { /* web preview */ }
     } catch {
       setAuth("denied");
@@ -1651,15 +1652,18 @@ export const App: React.FC = () => {
                   <div className="row-sb">
                     <div style={{ flex: 1, minWidth: 260 }}>
                       <div className="row">
-                        <b style={{ fontSize: 15.5 }}>Windows 内核级零后台「流氓全家桶分级免疫盾」</b>
+                        <b style={{ fontSize: 15.5 }}>Windows 内核级零后台「安装前流氓阻断盾 & WPS 办公无损去广告」</b>
                         {rogueInfo && (
                           <span className={`badge ${rogueInfo.mustBlockActive === rogueInfo.mustBlockTotal ? "b-safe" : "b-warn"}`}>
-                            必拦全家桶防线：{rogueInfo.mustBlockActive} / {rogueInfo.mustBlockTotal} 已激活
+                            院内默认防线：{rogueInfo.mustBlockActive} / {rogueInfo.mustBlockTotal} 已激活
                           </span>
+                        )}
+                        {rogueInfo?.wpsAdblockActive && (
+                          <span className="badge b-safe">✨ WPS 弹窗与热点已静音</span>
                         )}
                       </div>
                       <div className="sub" style={{ marginTop: 4 }}>
-                        <b>安全分级设计：</b>分为【纯流氓捆绑必拦组】与【常见争议推广软件自选组】（100% 不影响 WPS Office、微信、企业微信、CAD 及独立压缩软件），一次开启永久免疫，随时可单项关闭或一键全部还原。
+                        <b>三层安装前内核封死（零常驻进程）：</b>融合【厂商数字证书 <code>Disallowed</code> 黑名单 + <code>SRP</code> 安装前通配拦截 + 全链路 <code>IFEO</code>】，在双击或后台静默捆绑拉起瞬间直接阻断 <b>360卫士/管家、360压缩、鲁大师、金山毒霸、腾讯电脑管家、2345全家桶、快压及伪装高速下载器</b>，并永久净化 <b>WPS 弹窗广告（升级不反弹）</b>；底层硬锁 100% 保护 <b>WPS 办公、360浏览器（审图/网银）、微信、企业微信、CAD</b>。
                       </div>
                     </div>
                     <div className="row">
@@ -1685,7 +1689,7 @@ export const App: React.FC = () => {
                         disabled={busy !== ""}
                         onClick={() => void runAct("rogueReset", "解除免疫失败", async () => {
                           setRogueInfo(await api.restoreAllRogueShield());
-                          setToolMsg("已完整解除本软件设置的全部流氓免疫拦截规则与自定义证书黑名单，恢复系统初始状态。");
+                          setToolMsg("已完整解除本软件设置的全部流氓阻断策略、证书黑名单及 WPS 去广告配置，恢复系统初始状态。");
                         })}
                       >
                         <RotateCcw size={13} /><span>全部解除还原</span>
@@ -1693,64 +1697,84 @@ export const App: React.FC = () => {
                       <button
                         className="btn btn-p btn-s"
                         disabled={busy !== "" || (rogueInfo !== null && rogueInfo.mustBlockActive === rogueInfo.mustBlockTotal)}
-                        onClick={() => void runAct("rogueAll", "开启流氓免疫盾失败", async () => {
+                        onClick={() => void runAct("rogueAll", "开启全量流氓阻断失败", async () => {
                           setRogueInfo(await api.applyRecommendedRogueShield());
-                          setToolMsg("已一键激活全部纯流氓全家桶与高速下载器内核免疫防线（零后台消耗，关闭本软件后依然永久生效）！");
+                          setToolMsg("已一键激活院内全部流氓软件安装前内核阻断防线与 WPS 无损去广告（零后台消耗，关闭本软件或 WPS 升级后依然永久生效）！");
                         })}
                       >
                         <Zap size={13} />
-                        <span>{rogueInfo && rogueInfo.mustBlockActive === rogueInfo.mustBlockTotal ? "✓ 推荐必拦防线已全开" : "⚡ 一键开启纯流氓全家桶免疫"}</span>
+                        <span>{rogueInfo && rogueInfo.mustBlockActive === rogueInfo.mustBlockTotal ? "✓ 院内必拦防线与 WPS 净网已全开" : "⚡ 一键开启全量阻断与 WPS 去广告"}</span>
                       </button>
                     </div>
                   </div>
 
+                  {rogueInfo && (
+                    <div className="item-box row-sb" style={{ background: "#eff6ff", borderColor: "#bfdbfe" }}>
+                      <div style={{ flex: 1, minWidth: 240 }}>
+                        <div className="row">
+                          <b style={{ color: "#1e3a8a" }}>🌐 开源流氓信源免维护自动热同步（每 {rogueInfo.feed.syncIntervalDays} 天自动追新）</b>
+                          <span className="badge b-info">规则库 v{rogueInfo.feed.feedVersion}</span>
+                          <span className="badge b-gray">
+                            {rogueInfo.feed.sourceKind === "cloud_synced" ? "云端已热更" : "内置安全快照"} · {rogueInfo.feed.certTotal} 张流氓证书（已封禁 {rogueInfo.feed.certBlockedActive} 张）
+                          </span>
+                        </div>
+                        <div className="xs" style={{ color: "#1e40af", marginTop: 3 }}>
+                          云端每 3 天自动采集 GitHub <code>Malware-Patch</code> 最新流氓证书与捆绑特征，经「粤建二院白名单清洗阀」剔除办公软件后下发；客户端每 3 天自动静默增量同步（{rogueInfo.feed.lastSyncMsg}）。
+                        </div>
+                      </div>
+                      <button
+                        className="btn btn-o btn-s"
+                        style={{ background: "#fff", flexShrink: 0 }}
+                        disabled={busy !== ""}
+                        onClick={() => void runAct("feedSync", "同步最新流氓特征信源失败", async () => {
+                          const next = await api.syncRogueFeed(true);
+                          setRogueInfo(next);
+                          setToolMsg(next.feed.lastSyncMsg);
+                        })}
+                      >
+                        <RefreshCw size={13} className={busy === "feedSync" ? "spin" : ""} />
+                        <span>立即同步最新信源</span>
+                      </button>
+                    </div>
+                  )}
+
                   {!rogueInfo ? (
-                    <div className="xs">正在读取本机内核 IFEO 拦截表与系统 PUA 策略状态…</div>
+                    <div className="xs">正在读取本机三层内核拦截表（Disallowed 证书库 / SRP 通配 / IFEO）与云端信源状态…</div>
                   ) : (
                     <>
-                      <div className="xs" style={{ fontWeight: 700, color: "#1e40af", marginTop: 4 }}>第一组：纯流氓捆绑全家桶与伪装高速下载器（强烈推荐全部开启免疫）</div>
-                      {rogueInfo.rules.filter((r) => r.tier === "must_block").map((r) => (
-                        <div className="item-box row-sb" style={{ background: r.blocked ? "#f0fdf4" : "#fff" }} key={r.id}>
+                      <div className="xs" style={{ fontWeight: 700, color: "#1e40af", marginTop: 4 }}>
+                        粤建二院默认直接阻断清单 & WPS 办公去广告（双击安装前直接由系统禁止，同时可单项独立开关）：
+                      </div>
+                      {rogueInfo.rules.map((r) => (
+                        <div
+                          className="item-box row-sb"
+                          style={{
+                            background: r.blocked ? "#f0fdf4" : r.id === "wps_office_adblock" ? "#fefce8" : "#fff",
+                            borderColor: r.blocked ? "#bbf7d0" : r.id === "wps_office_adblock" ? "#fde68a" : undefined,
+                          }}
+                          key={r.id}
+                        >
                           <div style={{ flex: 1, minWidth: 0 }}>
                             <div className="row">
                               <b>{r.title}</b>
-                              <span className={`badge ${r.blocked ? "b-safe" : "b-warn"}`}>{r.blocked ? "🛡️ 内核免疫生效中" : "未开启拦截"}</span>
+                              <span className={`badge ${r.blocked ? "b-safe" : "b-warn"}`}>
+                                {r.blocked ? (r.id === "wps_office_adblock" ? "✨ 已静音弹窗（升级不反弹）" : "🛡️ 安装前内核阻断生效中") : "未开启阻断"}
+                              </span>
+                              {r.installedLocally && (
+                                <span className="badge b-gray">本机曾安装（开启后同步停用现有程序）</span>
+                              )}
                             </div>
                             <div className="sub" style={{ marginTop: 2 }}>{r.description}</div>
-                            <div className="mono">拦截目标：{r.targetsHint}</div>
+                            <div className="mono">防线覆盖：{r.targetsHint}</div>
                           </div>
                           <button
                             className={`btn btn-s ${r.blocked ? "btn-o" : "btn-p"}`}
                             disabled={busy !== ""}
-                            onClick={() => void runAct(`rg_${r.id}`, "切换免疫规则失败", async () => {
+                            onClick={() => void runAct(`rg_${r.id}`, "切换阻断规则失败", async () => {
                               setRogueInfo(await api.setRogueRule(r.id, !r.blocked));
                             })}
                           >
-                            {r.blocked ? "解除拦截" : "开启免疫拦截"}
-                          </button>
-                        </div>
-                      ))}
-
-                      <div className="xs" style={{ fontWeight: 700, color: "#92400e", marginTop: 8 }}>第二组：常见带弹窗推广的争议软件安装器（本机未用可按需开启，防止日后被其他软件偷偷捆绑装上）</div>
-                      {rogueInfo.rules.filter((r) => r.tier === "optional_block").map((r) => (
-                        <div className="item-box row-sb" style={{ background: r.blocked ? "#f0fdf4" : "#fff" }} key={r.id}>
-                          <div style={{ flex: 1, minWidth: 0 }}>
-                            <div className="row">
-                              <b>{r.title}</b>
-                              <span className={`badge ${r.blocked ? "b-safe" : "b-gray"}`}>{r.blocked ? "🛡️ 已阻断捆绑安装" : "当前允许安装"}</span>
-                              {r.installedLocally && <span className="badge b-warn">检测到本机可能已安装（在用请勿勾选）</span>}
-                            </div>
-                            <div className="sub" style={{ marginTop: 2 }}>{r.description}</div>
-                            <div className="mono">拦截安装器：{r.targetsHint}</div>
-                          </div>
-                          <button
-                            className={`btn btn-s ${r.blocked ? "btn-o" : "btn-p"}`}
-                            disabled={busy !== ""}
-                            onClick={() => void runAct(`rg_${r.id}`, "切换自选拦截失败", async () => {
-                              setRogueInfo(await api.setRogueRule(r.id, !r.blocked));
-                            })}
-                          >
-                            {r.blocked ? "解除拦截" : "阻断此捆绑包"}
+                            {r.blocked ? "解除此项" : r.id === "wps_office_adblock" ? "开启广告静音" : "开启安装前阻断"}
                           </button>
                         </div>
                       ))}

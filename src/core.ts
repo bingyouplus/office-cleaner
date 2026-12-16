@@ -231,9 +231,16 @@ export interface RogueRuleItem {
 export interface CustomRogueBlockItem {
   id: string; exeName: string; publisher: string; certThumbprint: string; addedAt: string;
 }
+export interface RogueFeedStatus {
+  feedVersion: string; updatedAt: string; syncIntervalDays: number;
+  lastSyncTs: number; nextDueTs: number; isDue: boolean;
+  sourceKind: "cloud_synced" | "builtin_snapshot" | string;
+  certTotal: number; certBlockedActive: number; srpActive: boolean; lastSyncMsg: string;
+}
 export interface RogueShieldOverview {
-  isElevated: boolean; puaEnabled: boolean; mustBlockTotal: number; mustBlockActive: number;
-  rules: RogueRuleItem[]; customBlocks: CustomRogueBlockItem[];
+  isElevated: boolean; puaEnabled: boolean; wpsAdblockActive: boolean;
+  mustBlockTotal: number; mustBlockActive: number;
+  feed: RogueFeedStatus; rules: RogueRuleItem[]; customBlocks: CustomRogueBlockItem[];
 }
 export interface InstallerInspectReport {
   filePath: string; fileName: string; sizeBytes: number; sha256: string;
@@ -330,6 +337,7 @@ export const api = {
   blockCustomRogueExe: (filePath: string) => call<RogueShieldOverview>("block_custom_rogue_exe", { filePath }),
   removeCustomRogueBlock: (id: string) => call<RogueShieldOverview>("remove_custom_rogue_block", { id }),
   trashDangerousInstaller: (filePath: string) => call<SimpleCleanResult>("trash_dangerous_installer", { filePath }),
+  syncRogueFeed: (force: boolean) => call<RogueShieldOverview>("sync_rogue_feed", { force }),
 };
 
 export function fmtBytes(b: number): string {

@@ -583,11 +583,29 @@ pub struct CustomRogueBlockItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RogueFeedStatus {
+    pub feed_version: String,
+    pub updated_at: String,
+    pub sync_interval_days: u32,
+    pub last_sync_ts: i64,
+    pub next_due_ts: i64,
+    pub is_due: bool,
+    pub source_kind: String, // "cloud_synced" | "builtin_snapshot"
+    pub cert_total: usize,
+    pub cert_blocked_active: usize,
+    pub srp_active: bool,
+    pub last_sync_msg: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RogueShieldOverview {
     pub is_elevated: bool,
     pub pua_enabled: bool,
+    pub wps_adblock_active: bool,
     pub must_block_total: usize,
     pub must_block_active: usize,
+    pub feed: RogueFeedStatus,
     pub rules: Vec<RogueRuleItem>,
     pub custom_blocks: Vec<CustomRogueBlockItem>,
 }

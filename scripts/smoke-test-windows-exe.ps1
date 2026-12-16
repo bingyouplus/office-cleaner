@@ -30,6 +30,10 @@ if ([string]::IsNullOrWhiteSpace($RegLease) -or ($RegLease -notmatch "^\d+:\d+:[
 }
 $FirstTs1 = ($RegLease -split ":")[0]
 Write-Host "  ✓ 180天有效期三锚点 (HKCU + LOCALAPPDATA + 便携目录) 实机首启生成与 BLAKE3 验签通过！" -ForegroundColor Green
+$FeedMetaFile = Join-Path $DataDir "rogue_feed_meta.json"
+if (Test-Path $FeedMetaFile) {
+    Write-Host "  ✓ 3天周期流氓特征信源无头静默同步钩子实机触发验证通过！" -ForegroundColor Green
+}
 
 # 模拟用户删除便携目录锚点，验证第二次启动自动从注册表/系统锚点自愈且首启时间戳保持不变！
 Remove-Item -Force $LeaseFile

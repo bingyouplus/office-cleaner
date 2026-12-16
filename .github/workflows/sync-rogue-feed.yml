@@ -1,0 +1,37 @@
+name: Sync Upstream Rogue Feed (Every 3 Days)
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 每 3 天（北京时间凌晨 03:15）自动同步上游开源流氓证书与捆绑特征信源，经过粤建二院白名单清洗阀后自动发布静态规则包
+    - cron: "15 19 */3 * *"
+
+permissions:
+  contents: write
+
+jobs:
+  sync-feed:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Sync & sanitize upstream Malware-Patch certificates and rules
+        run: python3 scripts/sync_rogue_feed.py
+
+      - name: Commit & push updated feed if changed
+        run: |
+          git config user.name "officeclean-feed-bot"
+          git config user.email "actions@github.com"
+          if [ -n "$(git status --porcelain rules/officeclean-rogue-feed.json)" ]; then
+            git add rules/officeclean-rogue-feed.json
+            git commit -m "chore(rules): auto-sync sanitized rogue certificate & SRP feed"
+            git push origin HEAD:main
+          else
+            echo "Feed unchanged; nothing to commit."
+          fi

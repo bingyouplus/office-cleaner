@@ -349,6 +349,10 @@ async fn remove_custom_rogue_block(id: String) -> Result<RogueShieldOverview, St
 async fn trash_dangerous_installer(file_path: String) -> Result<SimpleCleanResult, String> {
     bg(move || rogue_guard::trash_dangerous_installer(&file_path)).await?
 }
+#[tauri::command]
+async fn sync_rogue_feed(force: bool) -> Result<RogueShieldOverview, String> {
+    bg(move || rogue_guard::sync_rogue_feed(force)).await?
+}
 
 pub fn run_silent_standby_trim() {
     if !system::check_org_permission() { return; }
@@ -362,10 +366,12 @@ pub fn run_silent_rogue_shield_apply(payload_path: &str) {
 pub fn run_silent_scheduled_clean() {
     if !system::check_org_permission() { return; }
     engine::run_headless_scheduled_clean();
+    rogue_guard::maybe_auto_sync_rogue_feed_headless();
 }
 pub fn run_silent_idle_dedup() {
     if !system::check_org_permission() { return; }
     dedup::run_headless_idle_dedup_probe();
+    rogue_guard::maybe_auto_sync_rogue_feed_headless();
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -397,7 +403,7 @@ pub fn run() {
             check_app_update, perform_online_update, get_rogue_shield,
             set_rogue_rule, apply_recommended_rogue_shield, restore_all_rogue_shield,
             inspect_installer_file, block_custom_rogue_exe, remove_custom_rogue_block,
-            trash_dangerous_installer,
+            trash_dangerous_installer, sync_rogue_feed,
         ])
         .run(tauri::generate_context!())
         .expect("启动 OfficeClean 失败");

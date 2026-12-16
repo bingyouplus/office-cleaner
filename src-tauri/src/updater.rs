@@ -341,6 +341,10 @@ mod win_http {
     }
 }
 
+pub(crate) fn http_get_bytes(url: &str, connect_ms: u32, recv_ms: u32, max_bytes: usize) -> Result<Vec<u8>, String> {
+    win_http::get_bytes(url, connect_ms, recv_ms, max_bytes)
+}
+
 // ============================================================================
 // 4. 启动残留清理、版本检测与事务级原地热替换升级
 // ============================================================================
