@@ -1599,6 +1599,7 @@ pub fn apply_recommended_rogue_shield() -> Result<RogueShieldOverview, String> {
         certs_der_b64_to_block: certs_b64,
         set_pua: Some(true),
         clear_all_our_srp: true,
+        ..Default::default()
     };
     dispatch_rogue_elevation_payload(&payload)?;
     Ok(get_rogue_shield_overview())

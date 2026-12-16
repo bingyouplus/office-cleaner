@@ -9,7 +9,6 @@ use crate::rogue_guard::{is_exe_ifeo_blocked_by_us, load_active_feed};
 use crate::system::{clean_exe_path, is_process_elevated};
 use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
