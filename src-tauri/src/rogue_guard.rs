@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[cfg(target_os = "windows")]
 const IFEO_BASE_SUBKEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options";
@@ -770,11 +770,12 @@ pub fn update_wps_cfg_ini_content(existing: &str, disable_ads: bool) -> String {
             continue;
         }
         if let Some((k, _)) = trimmed.split_once('=') {
-            let k_clean = k.trim();
+            let k_owned = k.trim().to_string();
             for &(tk, tv) in TARGET_KEYS {
-                if k_clean.eq_ignore_ascii_case(tk) {
+                if k_owned.eq_ignore_ascii_case(tk) {
                     *line = format!("{tk}={tv}");
                     replaced.insert(tk.to_ascii_lowercase());
+                    break;
                 }
             }
         }
