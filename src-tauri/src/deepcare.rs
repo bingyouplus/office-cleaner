@@ -96,21 +96,11 @@ mod win_deep {
         }
     }
 
-    pub fn run_elevated_cmd_sync(cmd_body: &str, timeout_ms: u32) -> Result<u32, String> {
-        use std::os::windows::process::CommandExt;
-        if crate::system::is_process_elevated() {
-            let out = std::process::Command::new("cmd.exe")
-                .args(["/C", cmd_body])
-                .creation_flags(0x0800_0000)
-                .output()
-                .map_err(|e| format!("执行系统指令失败: {e}"))?;
-            return Ok(out.status.code().unwrap_or(0) as u32);
-        }
-
+    pub fn run_elevated_exe_sync(exe_file: &str, raw_params: &str, timeout_ms: u32) -> Result<u32, String> {
         unsafe {
             let verb = win_reg::to_wide("runas");
-            let file = win_reg::to_wide("cmd.exe");
-            let params = win_reg::to_wide(&format!("/C {cmd_body}"));
+            let file = win_reg::to_wide(exe_file);
+            let params = win_reg::to_wide(raw_params);
             let mut sei = ShellExecuteInfoW {
                 cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
                 f_mask: SEE_MASK_NOCLOSEPROCESS,
@@ -143,6 +133,19 @@ mod win_deep {
             }
             Ok(exit_code)
         }
+    }
+
+    pub fn run_elevated_cmd_sync(cmd_body: &str, timeout_ms: u32) -> Result<u32, String> {
+        use std::os::windows::process::CommandExt;
+        if crate::system::is_process_elevated() {
+            let out = std::process::Command::new("cmd.exe")
+                .raw_arg(format!("/C {cmd_body}"))
+                .creation_flags(0x0800_0000)
+                .output()
+                .map_err(|e| format!("执行系统指令失败: {e}"))?;
+            return Ok(out.status.code().unwrap_or(0) as u32);
+        }
+        run_elevated_exe_sync("cmd.exe", &format!("/C {cmd_body}"), timeout_ms)
     }
 
     struct WinEnumCtx {
@@ -204,12 +207,19 @@ mod win_deep {
 mod win_deep {
     use std::collections::HashSet;
     pub fn detect_has_battery() -> bool { false }
+    pub fn run_elevated_exe_sync(_exe_file: &str, _raw_params: &str, _timeout_ms: u32) -> Result<u32, String> {
+        Err("仅支持 Windows 系统".into())
+    }
     pub fn run_elevated_cmd_sync(_cmd_body: &str, _timeout_ms: u32) -> Result<u32, String> {
         Err("仅支持 Windows 系统".into())
     }
     pub fn collect_windowed_pids() -> (HashSet<u32>, HashSet<u32>) {
         (HashSet::new(), HashSet::new())
     }
+}
+
+pub(crate) fn run_elevated_exe_sync(exe_file: &str, raw_params: &str, timeout_ms: u32) -> Result<u32, String> {
+    win_deep::run_elevated_exe_sync(exe_file, raw_params, timeout_ms)
 }
 
 pub(crate) fn run_elevated_cmd_sync(cmd_body: &str, timeout_ms: u32) -> Result<u32, String> {

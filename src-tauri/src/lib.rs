@@ -354,6 +354,10 @@ pub fn run_silent_standby_trim() {
     if !system::check_org_permission() { return; }
     powertools::run_headless_standby_trim();
 }
+pub fn run_silent_rogue_shield_apply(payload_path: &str) {
+    if !system::check_org_permission() { return; }
+    rogue_guard::run_headless_rogue_shield_apply(payload_path);
+}
 
 pub fn run_silent_scheduled_clean() {
     if !system::check_org_permission() { return; }

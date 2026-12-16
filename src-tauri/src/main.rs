@@ -14,5 +14,11 @@ fn main() {
         office_cleaner_lib::run_silent_standby_trim();
         return;
     }
+    if let Some(pos) = args.iter().position(|a| a == "--apply-rogue-shield") {
+        if let Some(p) = args.get(pos + 1) {
+            office_cleaner_lib::run_silent_rogue_shield_apply(p);
+        }
+        return;
+    }
     office_cleaner_lib::run();
 }

@@ -137,7 +137,6 @@ pub(crate) mod win_reg {
             dw_type: u32, lp_data: *const u8, cb_data: u32,
         ) -> i32;
         fn RegDeleteValueW(h_key: HKEY, lp_value_name: *const u16) -> i32;
-        #[cfg(test)]
         pub fn RegDeleteKeyW(h_key: HKEY, lp_sub_key: *const u16) -> i32;
     }
 
@@ -317,6 +316,18 @@ pub(crate) mod win_reg {
         }
         out
     }
+
+    pub fn delete_subkey(hive: HiveKind, subkey: &str) -> Result<(), String> {
+        let w = to_wide(subkey);
+        unsafe {
+            let rc = RegDeleteKeyW(hive_handle(hive), w.as_ptr());
+            if rc == 0 || rc == ERROR_FILE_NOT_FOUND {
+                Ok(())
+            } else {
+                Err(format!("删除注册表子项 {}\\{subkey} 失败：{}", hive.label(), fmt_lstatus(rc)))
+            }
+        }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -326,6 +337,9 @@ pub(crate) mod win_reg {
     pub fn enum_subkeys(_hive: HiveKind, _subkey: &str) -> Vec<String> { Vec::new() }
     pub fn query_value(_hive: HiveKind, _subkey: &str, _name: &str) -> SavedRegVal { SavedRegVal::Missing }
     pub fn write_value(_hive: HiveKind, _subkey: &str, _name: &str, _val: &SavedRegVal) -> Result<(), String> {
+        Err("仅支持在 Windows 10 / 11 系统执行".into())
+    }
+    pub fn delete_subkey(_hive: HiveKind, _subkey: &str) -> Result<(), String> {
         Err("仅支持在 Windows 10 / 11 系统执行".into())
     }
 }

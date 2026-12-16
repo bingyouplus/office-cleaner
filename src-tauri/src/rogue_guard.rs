@@ -1,4 +1,4 @@
-use crate::deepcare::run_elevated_cmd_sync;
+use crate::deepcare::run_elevated_exe_sync;
 use crate::models::{
     atomic_write_json, resolve_data_dir, CustomRogueBlockItem, InstallerInspectReport,
     RogueRuleItem, RogueShieldOverview, SimpleCleanResult,
@@ -6,7 +6,7 @@ use crate::models::{
 #[cfg(target_os = "windows")]
 use crate::optimizer::{win_reg, HiveKind, SavedRegVal};
 use crate::powertools::collect_installed_and_active_app_tokens;
-use crate::system::is_process_elevated;
+use crate::system::{clean_exe_path, is_process_elevated};
 use crate::updater::sha256_file_hex;
 use chrono::Local;
 use serde::{Deserialize, Serialize};
@@ -542,71 +542,95 @@ pub fn is_exe_ifeo_blocked_by_us(exe_name: &str) -> bool {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RogueElevationPayload {
+    exes_to_block: Vec<String>,
+    exes_to_unblock: Vec<String>,
+    set_pua: Option<bool>,
+}
+
+fn execute_ifeo_and_pua_direct(payload: &RogueElevationPayload) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(enable_pua) = payload.set_pua {
+            if enable_pua {
+                let _ = win_reg::write_value(HiveKind::Hkcu, r"Software\Microsoft\Edge", "SmartScreenPuaEnabled", &SavedRegVal::Dword(1));
+                let _ = win_reg::write_value(HiveKind::Hklm, DEFENDER_POLICY_SUBKEY, "PUAProtection", &SavedRegVal::Dword(1));
+            } else {
+                let _ = win_reg::write_value(HiveKind::Hkcu, r"Software\Microsoft\Edge", "SmartScreenPuaEnabled", &SavedRegVal::Missing);
+                let _ = win_reg::write_value(HiveKind::Hklm, DEFENDER_POLICY_SUBKEY, "PUAProtection", &SavedRegVal::Missing);
+            }
+        }
+
+        for exe in &payload.exes_to_block {
+            let clean = exe.trim();
+            if clean.is_empty() || clean.contains(['\\', '/', '"', '&', '|']) {
+                continue;
+            }
+            let sub = format!(r"{IFEO_BASE_SUBKEY}\{clean}");
+            win_reg::write_value(HiveKind::Hklm, &sub, "Debugger", &SavedRegVal::Sz(SILENT_NOOP_STUB.into()))?;
+            win_reg::write_value(HiveKind::Hklm, &sub, SHIELD_MARKER_NAME, &SavedRegVal::Sz("1".into()))?;
+        }
+
+        for exe in &payload.exes_to_unblock {
+            let clean = exe.trim();
+            if clean.is_empty() || clean.contains(['\\', '/', '"', '&', '|']) {
+                continue;
+            }
+            // 安全红线：仅移除确实带有本软件 OfficeCleanShield 标记的 IFEO 子项，绝不误删系统或开发调试器配置！
+            if is_exe_ifeo_blocked_by_us(clean) {
+                let sub = format!(r"{IFEO_BASE_SUBKEY}\{clean}");
+                let _ = win_reg::write_value(HiveKind::Hklm, &sub, "Debugger", &SavedRegVal::Missing);
+                let _ = win_reg::write_value(HiveKind::Hklm, &sub, SHIELD_MARKER_NAME, &SavedRegVal::Missing);
+                let _ = win_reg::delete_subkey(HiveKind::Hklm, &sub);
+            }
+        }
+        return Ok(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = payload;
+        Err("仅支持 Windows 系统".into())
+    }
+}
+
+pub fn run_headless_rogue_shield_apply(payload_path: &str) {
+    if let Ok(raw) = fs::read_to_string(payload_path) {
+        if let Ok(payload) = serde_json::from_str::<RogueElevationPayload>(&raw) {
+            let _ = execute_ifeo_and_pua_direct(&payload);
+        }
+    }
+}
+
 pub fn apply_ifeo_and_pua_batch(
     exes_to_block: &[String],
     exes_to_unblock: &[String],
     set_pua: Option<bool>,
 ) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        let mut lines = vec!["@echo off".to_string()];
-        if let Some(enable_pua) = set_pua {
-            if enable_pua {
-                let _ = win_reg::write_value(HiveKind::Hkcu, r"Software\Microsoft\Edge", "SmartScreenPuaEnabled", &SavedRegVal::Dword(1));
-                lines.push(format!(
-                    r#"reg add "HKLM\{DEFENDER_POLICY_SUBKEY}" /v PUAProtection /t REG_DWORD /d 1 /f >nul 2>&1"#
-                ));
-            } else {
-                let _ = win_reg::write_value(HiveKind::Hkcu, r"Software\Microsoft\Edge", "SmartScreenPuaEnabled", &SavedRegVal::Missing);
-                lines.push(format!(
-                    r#"reg delete "HKLM\{DEFENDER_POLICY_SUBKEY}" /v PUAProtection /f >nul 2>&1"#
-                ));
-            }
-        }
-
-        for exe in exes_to_block {
-            let clean = exe.trim();
-            if clean.is_empty() || clean.contains(['\\', '/', '"', '&', '|']) {
-                continue;
-            }
-            lines.push(format!(
-                r#"reg add "HKLM\{IFEO_BASE_SUBKEY}\{clean}" /v Debugger /t REG_SZ /d "{SILENT_NOOP_STUB}" /f >nul 2>&1"#
-            ));
-            lines.push(format!(
-                r#"reg add "HKLM\{IFEO_BASE_SUBKEY}\{clean}" /v {SHIELD_MARKER_NAME} /t REG_SZ /d "1" /f >nul 2>&1"#
-            ));
-        }
-
-        for exe in exes_to_unblock {
-            let clean = exe.trim();
-            if clean.is_empty() || clean.contains(['\\', '/', '"', '&', '|']) {
-                continue;
-            }
-            // 安全红线：仅当该 IFEO 项确实带有本软件写入的 OfficeCleanShield 标记时才移除，绝不误删系统或开发调试器配置！
-            if is_exe_ifeo_blocked_by_us(clean) {
-                lines.push(format!(
-                    r#"reg delete "HKLM\{IFEO_BASE_SUBKEY}\{clean}" /f >nul 2>&1"#
-                ));
-            }
-        }
-
-        if lines.len() <= 1 {
-            return Ok(());
-        }
-
-        let bat_path = std::env::temp_dir().join(format!("oc_shield_{}.cmd", std::process::id()));
-        fs::write(&bat_path, lines.join("\r\n")).map_err(|e| format!("生成免疫脚本失败: {e}"))?;
-        let cmd_call = format!("\"{}\"", bat_path.display());
-        let res = run_elevated_cmd_sync(&cmd_call, 25_000);
-        let _ = fs::remove_file(&bat_path);
-        res?;
+    if exes_to_block.is_empty() && exes_to_unblock.is_empty() && set_pua.is_none() {
         return Ok(());
     }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (exes_to_block, exes_to_unblock, set_pua);
-        Err("仅支持 Windows 系统".into())
+    let payload = RogueElevationPayload {
+        exes_to_block: exes_to_block.to_vec(),
+        exes_to_unblock: exes_to_unblock.to_vec(),
+        set_pua,
+    };
+
+    if is_process_elevated() {
+        return execute_ifeo_and_pua_direct(&payload);
     }
+
+    let exe = clean_exe_path();
+    if exe.is_empty() {
+        return Err("无法定位当前程序路径执行提权写入".into());
+    }
+    let json_path = resolve_data_dir().0.join(format!(".rogue_batch_{}.json", std::process::id()));
+    atomic_write_json(&json_path, &payload)?;
+    let params = format!("--apply-rogue-shield \"{}\"", json_path.display());
+    let res = run_elevated_exe_sync(&exe, &params, 25_000);
+    let _ = fs::remove_file(&json_path);
+    res?;
+    Ok(())
 }
 
 pub fn get_rogue_shield_overview() -> RogueShieldOverview {
