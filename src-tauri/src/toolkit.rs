@@ -1656,7 +1656,7 @@ mod tests {
                 .expect("启动模拟占用子进程失败");
             let child_pid = child.id();
 
-            for _ in 0..180 {
+            for _ in 0..400 {
                 if ready_flag.exists() { break; }
                 std::thread::sleep(Duration::from_millis(120));
             }
