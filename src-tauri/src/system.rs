@@ -97,17 +97,18 @@ pub fn clean_win_path(raw: &str) -> String {
     if t.is_empty() {
         return String::new();
     }
-    if t.len() > 6 && t[..6].eq_ignore_ascii_case("smb://") {
+    let tb = t.as_bytes();
+    if tb.len() > 6 && tb[..6].eq_ignore_ascii_case(b"smb://") {
         let rest = t[6..].trim_start_matches('/').replace('/', "\\");
         return format!(r"\\{rest}");
     }
-    if t.len() >= 8 && (t[..8].eq_ignore_ascii_case(r"\\?\UNC\") || t[..8].eq_ignore_ascii_case(r"\??\UNC\")) {
+    if tb.len() >= 8 && (tb[..8].eq_ignore_ascii_case(br"\\?\UNC\") || tb[..8].eq_ignore_ascii_case(br"\??\UNC\")) {
         return format!(r"\\{}", &t[8..]);
     }
     if let Some(rest) = t.strip_prefix(r"\\?\").or_else(|| t.strip_prefix(r"\??\")) {
         return rest.to_string();
     }
-    if t.len() > 4 && (t[..4].eq_ignore_ascii_case("UNC\\") || t[..4].eq_ignore_ascii_case("UNC/")) {
+    if tb.len() > 4 && (tb[..4].eq_ignore_ascii_case(b"UNC\\") || tb[..4].eq_ignore_ascii_case(b"UNC/")) {
         let rest = t[4..].replace('/', "\\");
         if rest.contains('\\') && !Path::new(t).exists() {
             return format!(r"\\{rest}");

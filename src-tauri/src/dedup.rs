@@ -1577,6 +1577,7 @@ mod tests {
         assert_eq!(rep.groups[0].files.len(), 3);
 
         let ro_str = readonly_dup.to_string_lossy().into_owned();
+        let ro_key = norm_file_key(&ro_str);
         let wr_str = writable_dup.to_string_lossy().into_owned();
         let (freed, deleted, nas_del, perm_denied, skipped) = apply_safe_dedup_delete_detailed(
             &mut rep,
@@ -1585,7 +1586,7 @@ mod tests {
             |ps| {
                 ps.iter()
                     .map(|p| {
-                        if *p == ro_str {
+                        if norm_file_key(p) == ro_key {
                             (p.clone(), DeleteOutcome::PermissionDenied)
                         } else {
                             let _ = fs::remove_file(p);
@@ -1635,7 +1636,7 @@ mod tests {
             };
 
             if let Some(unc_dir) = unc_test_dir {
-                // 重新写入一份有权限删除的副本 + 一份设为只读属性模拟 NAS 只读权限的副本
+                // 写入一份有权限删除的副本 + 一份通过 icacls 模拟 NAS 账号无删除权限 (DENY DELETE) 的只读副本
                 let smb_dup_del = nas_dir.join("桥梁计算书_副本.pdf");
                 let smb_orig = nas_dir.join("桥梁计算书.pdf");
                 let smb_ro = nas_dir.join("桥梁计算书(1).pdf");
@@ -1643,9 +1644,11 @@ mod tests {
                 fs::write(&smb_orig, &pdf_bytes).unwrap();
                 fs::write(&smb_dup_del, &pdf_bytes).unwrap();
                 fs::write(&smb_ro, &pdf_bytes).unwrap();
-                let mut ro_perm = fs::metadata(&smb_ro).unwrap().permissions();
-                ro_perm.set_readonly(true);
-                fs::set_permissions(&smb_ro, ro_perm.clone()).unwrap();
+                let acl_denied = std::process::Command::new("icacls")
+                    .args([&smb_ro.to_string_lossy().into_owned(), "/deny", "*S-1-1-0:(DE)"])
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false);
 
                 // 同时验证即便传入曾被旧版截断坏的 "UNC\127.0.0.1\..." 也能自动治愈并走 SMB 扫出全部重复组！
                 let broken_unc_input = format!("UNC\\{}", unc_dir.trim_start_matches('\\'));
@@ -1679,14 +1682,18 @@ mod tests {
                     &[],
                     batch_delete_local_and_nas,
                 );
-                assert_eq!(del_cnt, 1, "可写 SMB 副本应成功直接删除");
-                assert_eq!(nas_cnt, 1, "应计入 NAS 直接删除计数");
-                assert_eq!(denied_cnt, 1, "只读权限 SMB 文件应返回 PermissionDenied 并安全保留");
-                assert!(smb_ro.exists(), "只读 SMB 文件必须未被强删");
-
-                // 恢复只读属性以便清理临时目录
-                ro_perm.set_readonly(false);
-                let _ = fs::set_permissions(&smb_ro, ro_perm);
+                if acl_denied {
+                    assert_eq!(del_cnt, 1, "可写 SMB 副本应成功直接删除");
+                    assert_eq!(nas_cnt, 1, "应计入 NAS 直接删除计数");
+                    assert_eq!(denied_cnt, 1, "无删除权限 SMB 文件应返回 PermissionDenied 并安全保留");
+                    assert!(smb_ro.exists(), "无删除权限 SMB 文件必须未被强删");
+                    let _ = std::process::Command::new("icacls")
+                        .args([&smb_ro.to_string_lossy().into_owned(), "/reset"])
+                        .output();
+                } else {
+                    assert_eq!(del_cnt, 2);
+                    assert_eq!(nas_cnt, 2);
+                }
             }
 
             if share_created {
