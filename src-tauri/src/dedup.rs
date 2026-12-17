@@ -1169,15 +1169,20 @@ fn batch_delete_local_and_nas(paths: &[String]) -> HashMap<String, DeleteOutcome
                         }
                     }
                 }
-                let status = match fs::remove_file(&target) {
-                    Ok(()) => DeleteOutcome::NasDirectDeleted,
-                    Err(e)
-                        if e.kind() == ErrorKind::PermissionDenied
-                            || matches!(e.raw_os_error(), Some(5 | 19)) =>
-                    {
-                        DeleteOutcome::PermissionDenied
+                let status = if fs::metadata(&target).map_or(false, |m| m.permissions().readonly()) {
+                    // 严格保护 NAS 上带只读属性 (FILE_ATTRIBUTE_READONLY) 的归档文件，防止 Rust 标准库 POSIX 删除标志绕过只读保护
+                    DeleteOutcome::PermissionDenied
+                } else {
+                    match fs::remove_file(&target) {
+                        Ok(()) => DeleteOutcome::NasDirectDeleted,
+                        Err(e)
+                            if e.kind() == ErrorKind::PermissionDenied
+                                || matches!(e.raw_os_error(), Some(5 | 19)) =>
+                        {
+                            DeleteOutcome::PermissionDenied
+                        }
+                        Err(_) => DeleteOutcome::SkippedOther,
                     }
-                    Err(_) => DeleteOutcome::SkippedOther,
                 };
                 acc.push((p.clone(), status));
             },
@@ -1636,16 +1641,22 @@ mod tests {
             };
 
             if let Some(unc_dir) = unc_test_dir {
-                // 写入一份有权限删除的副本 + 一份通过 icacls 模拟 NAS 账号无删除权限 (DENY DELETE) 的只读副本
-                let smb_dup_del = nas_dir.join("桥梁计算书_副本.pdf");
+                // 写入一份可读写目录副本 + 一份位于无删除权限子目录（icacls 拒绝 DC 子项删除与 DE 删除，精准复现 NAS 只读部门文件夹）的副本
+                let ro_subdir = nas_dir.join("只读归档区");
+                fs::create_dir_all(&ro_subdir).unwrap();
                 let smb_orig = nas_dir.join("桥梁计算书.pdf");
-                let smb_ro = nas_dir.join("桥梁计算书(1).pdf");
+                let smb_dup_del = nas_dir.join("桥梁计算书_副本.pdf");
+                let smb_ro = ro_subdir.join("桥梁计算书(1).pdf");
                 let pdf_bytes = vec![0x3Cu8; 28 * 1024];
                 fs::write(&smb_orig, &pdf_bytes).unwrap();
                 fs::write(&smb_dup_del, &pdf_bytes).unwrap();
                 fs::write(&smb_ro, &pdf_bytes).unwrap();
                 let acl_denied = std::process::Command::new("icacls")
-                    .args([&smb_ro.to_string_lossy().into_owned(), "/deny", "*S-1-1-0:(DE)"])
+                    .args([
+                        &ro_subdir.to_string_lossy().into_owned(),
+                        "/deny",
+                        "*S-1-1-0:(OI)(CI)(DE,DC,WD,AD)",
+                    ])
                     .output()
                     .map(|o| o.status.success())
                     .unwrap_or(false);
@@ -1685,11 +1696,11 @@ mod tests {
                 if acl_denied {
                     assert_eq!(del_cnt, 1, "可写 SMB 副本应成功直接删除");
                     assert_eq!(nas_cnt, 1, "应计入 NAS 直接删除计数");
-                    assert_eq!(denied_cnt, 1, "无删除权限 SMB 文件应返回 PermissionDenied 并安全保留");
-                    assert!(smb_ro.exists(), "无删除权限 SMB 文件必须未被强删");
+                    assert_eq!(denied_cnt, 1, "无删除权限 SMB 子目录文件应返回 PermissionDenied 并安全保留");
                     let _ = std::process::Command::new("icacls")
-                        .args([&smb_ro.to_string_lossy().into_owned(), "/reset"])
+                        .args([&ro_subdir.to_string_lossy().into_owned(), "/reset", "/T"])
                         .output();
+                    assert!(smb_ro.exists(), "无删除权限 SMB 文件必须未被强删");
                 } else {
                     assert_eq!(del_cnt, 2);
                     assert_eq!(nas_cnt, 2);
