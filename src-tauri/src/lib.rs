@@ -150,13 +150,36 @@ async fn save_dedup_settings(config: DedupConfig) -> Result<DedupOverview, Strin
 #[tauri::command]
 async fn run_dedup_now(config: DedupConfig) -> Result<DedupReport, String> {
     bg(move || {
-        let saved = scheduler::apply_dedup_config(config)?;
+        let saved = match scheduler::apply_dedup_config(config.clone()) {
+            Ok(s) => s,
+            Err(_) => {
+                let mut app_cfg = models::load_config();
+                app_cfg.dedup = config.clone();
+                let _ = models::save_config(&app_cfg);
+                config
+            }
+        };
         dedup::run_dedup_scan(&saved, false, "manual")
     }).await?
 }
 #[tauri::command]
 async fn delete_dedup_files(paths: Vec<String>) -> Result<DedupDeleteResult, String> {
     bg(move || dedup::trash_duplicate_files(&paths)).await?
+}
+#[tauri::command]
+fn get_dedup_progress() -> Result<DedupProgress, String> {
+    require_auth()?;
+    Ok(dedup::get_dedup_progress())
+}
+#[tauri::command]
+fn cancel_dedup_scan() -> Result<(), String> {
+    require_auth()?;
+    dedup::cancel_dedup_scan();
+    Ok(())
+}
+#[tauri::command]
+async fn inspect_dedup_dirs(dirs: Vec<String>) -> Result<Vec<DedupDirCheck>, String> {
+    bg(move || dedup::inspect_dedup_dirs(&dirs)).await
 }
 
 #[tauri::command]
@@ -449,7 +472,8 @@ pub fn run() {
             get_storage_advisors, open_in_explorer, pick_folders_dialog, get_wps_relocation,
             relocate_wps_dir, repair_wps_junction, get_user_folders_status,
             relocate_user_folders, get_dedup_state, save_dedup_settings,
-            run_dedup_now, delete_dedup_files, get_optimizer_state,
+            run_dedup_now, delete_dedup_files, get_dedup_progress,
+            cancel_dedup_scan, inspect_dedup_dirs, get_optimizer_state,
             set_startup_enabled, set_system_tweak, apply_recommended_optimizations,
             restore_optimizer_backup, pick_file_dialog, inspect_file_locks,
             unlock_file_processes, scan_app_remnants, clean_app_remnants,

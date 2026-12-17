@@ -134,9 +134,45 @@ pub struct DupGroup {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DedupReport {
-    pub scanned_at: String, pub finished_ts: i64, pub duration_ms: u64, pub trigger_mode: String,
-    pub interrupted_by_user: bool, pub scanned_files: usize, pub cache_hits: usize,
-    pub total_wasted_bytes: u64, pub groups: Vec<DupGroup>,
+    pub scanned_at: String,
+    pub finished_ts: i64,
+    pub duration_ms: u64,
+    pub trigger_mode: String,
+    pub interrupted_by_user: bool,
+    pub scanned_files: usize,
+    pub cache_hits: usize,
+    #[serde(default)]
+    pub skipped_denied_dirs: usize,
+    #[serde(default)]
+    pub has_network_files: bool,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    pub total_wasted_bytes: u64,
+    pub groups: Vec<DupGroup>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DedupProgress {
+    pub running: bool,
+    pub stage: String,
+    pub stage_label: String,
+    pub scanned_files: usize,
+    pub matched_candidates: usize,
+    pub processed_candidates: usize,
+    pub skipped_denied_dirs: usize,
+    pub current_path: String,
+    pub elapsed_ms: u64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DedupDirCheck {
+    pub input_path: String,
+    pub resolved_path: String,
+    pub is_network: bool,
+    pub reachable: bool,
+    pub cred_user: Option<String>,
+    pub status_label: String,
+    pub detail: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -150,7 +186,13 @@ pub struct DedupOverview {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DedupDeleteResult {
-    pub freed_bytes: u64, pub deleted_count: usize, pub skipped_modified_or_protected: usize,
+    pub freed_bytes: u64,
+    pub deleted_count: usize,
+    #[serde(default)]
+    pub nas_deleted_count: usize,
+    #[serde(default)]
+    pub permission_denied_count: usize,
+    pub skipped_modified_or_protected: usize,
     pub report: DedupReport,
 }
 

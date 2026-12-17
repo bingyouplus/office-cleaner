@@ -578,7 +578,7 @@ pub fn perform_online_update() -> Result<UpdateApplyResult, String> {
 
     let bin_bytes = downloaded.ok_or_else(|| format!("下载新版安装包失败（已尝试官方源与国内加速通道）：{last_err}"))?;
     let current_exe = std::env::current_exe().map_err(|e| format!("无法定位当前程序路径: {e}"))?;
-    let clean_exe_str = current_exe.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+    let clean_exe_str = crate::system::clean_win_path(&current_exe.to_string_lossy());
 
     if info.install_kind == "nsis_setup" {
         if info.expected_sha256.len() == 64 && !sha256_bytes_hex(&bin_bytes).eq_ignore_ascii_case(&info.expected_sha256) {

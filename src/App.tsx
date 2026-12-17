@@ -7,7 +7,8 @@ import {
   api, bindAuthGuard, CATEGORIES, DEDUP_FILE_TYPES, fmtBytes, fmtDate, fmtDateTime,
   resolveDedupGroupType, RISKS, TRIGGER_LABELS, WEEKDAYS,
   type AppConfig, type AppRemnantItem, type AwakeGuardStatus, type ChatStorageOverview, type CleanReport, type CleanRule,
-  type CompactAppItem, type ContextMenuOverview, type DedupConfig, type DedupOverview, type DedupReport, type DedupTypeKey,
+  type CompactAppItem, type ContextMenuOverview, type DedupConfig, type DedupDirCheck, type DedupOverview,
+  type DedupProgress, type DedupReport, type DedupTypeKey,
   type DiskSpaceInfo, type DpiFixItem, type FileAssocItem, type FileLockReport, type FontFixOverview, type HeavyFolderItem,
   type HostsShieldStatus, type InstallerInspectReport, type LanPrintShareStatus, type LargeFileEntry,
   type OfficeStorageAdvisorItem, type OptimizerOverview, type OrphanAppDataItem, type RogueShieldOverview, type RuleCategory,
@@ -95,6 +96,8 @@ export const App: React.FC = () => {
   const [dedupTypes, setDedupTypes] = useState<Set<DedupTypeKey>>(new Set());
   const [dedupLimit, setDedupLimit] = useState(80);
   const [dedupMsg, setDedupMsg] = useState<string | null>(null);
+  const [dedupProgress, setDedupProgress] = useState<DedupProgress | null>(null);
+  const [dedupDirChecks, setDedupDirChecks] = useState<Record<string, DedupDirCheck>>({});
   const [optInfo, setOptInfo] = useState<OptimizerOverview | null>(null);
   const [startupFilter, setStartupFilter] = useState<"all" | StartupAdvice>("all");
   const [optMsg, setOptMsg] = useState<string | null>(null);
@@ -257,6 +260,36 @@ export const App: React.FC = () => {
   }, [auth, awakeInfo?.active]);
 
   useEffect(() => {
+    if (auth !== "ok" || busy !== "dedup") {
+      setDedupProgress(null);
+      return;
+    }
+    const poll = () => {
+      void api.getDedupProgress().then(setDedupProgress).catch(() => {});
+    };
+    poll();
+    const timer = window.setInterval(poll, 350);
+    return () => window.clearInterval(timer);
+  }, [auth, busy]);
+
+  useEffect(() => {
+    if (auth !== "ok" || tab !== "dedup") return;
+    const dirs = draftDedup?.scanDirs ?? [];
+    if (!dirs.length) {
+      setDedupDirChecks({});
+      return;
+    }
+    let cancelled = false;
+    void api.inspectDedupDirs(dirs).then((list) => {
+      if (cancelled) return;
+      const map: Record<string, DedupDirCheck> = {};
+      for (const it of list) map[it.inputPath.toLowerCase()] = it;
+      setDedupDirChecks(map);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [auth, tab, draftDedup?.scanDirs]);
+
+  useEffect(() => {
     if (auth === "ok" && tab === "advisor" && !advisors.length) {
       api.getStorageAdvisors().then(setAdvisors).catch((e) => {
         if (String(e).includes("请向粤建二院申请权限")) setAuth("denied");
@@ -272,7 +305,11 @@ export const App: React.FC = () => {
     if (!draftDedup || !dirs.length) return;
     const next = [...draftDedup.scanDirs];
     for (const raw of dirs) {
-      const v = raw.trim();
+      let v = raw.trim().replace(/^"+|"+$/g, "");
+      if (/^smb:\/\//i.test(v)) v = `\\\\${v.slice(6).replace(/^\/+/, "").replace(/\//g, "\\")}`;
+      else if (/^\\\\\?\\UNC\\/i.test(v)) v = `\\\\${v.slice(8)}`;
+      else if (/^UNC\\/i.test(v)) v = `\\\\${v.slice(4)}`;
+      else if (v.startsWith("//")) v = `\\\\${v.slice(2).replace(/\//g, "\\")}`;
       if (v && !next.some((x) => x.toLowerCase() === v.toLowerCase())) next.push(v);
     }
     setDraftDedup({ ...draftDedup, scanDirs: next });
@@ -988,35 +1025,95 @@ export const App: React.FC = () => {
                       <button className="btn btn-p btn-s" style={{ padding: "7px 12px" }} onClick={async () => {
                         try { addDedupDirs(await api.pickFoldersDialog()); } catch (e) { setErr(`打开文件夹选择器失败：${String(e)}`); }
                       }}><FolderOpen size={14} /><span>浏览选择文件夹…</span></button>
-                      <input className="inp" style={{ flex: 1 }} placeholder="或直接粘贴文件夹路径，如 D:\资料备份 或 E:\项目图纸归档" value={dedupDirInput} onChange={(e) => setDedupDirInput(e.target.value)} />
+                      <input
+                        className="inp"
+                        style={{ flex: 1 }}
+                        placeholder="或直接粘贴路径，如 D:\资料备份 或 \\192.168.76.252\共享目录\项目文件夹"
+                        value={dedupDirInput}
+                        onChange={(e) => setDedupDirInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && dedupDirInput.trim()) {
+                            addDedupDirs([dedupDirInput]);
+                            setDedupDirInput("");
+                          }
+                        }}
+                      />
                       <button className="btn btn-o" onClick={() => { addDedupDirs([dedupDirInput]); setDedupDirInput(""); }}>手动添加</button>
                     </div>
-                    {!draftDedup.scanDirs.length ? <div className="xs">尚未添加查重目录，请点击「浏览选择文件夹…」或上方快捷预设按钮。</div> : draftDedup.scanDirs.map((dir) => (
-                      <div className="item-box row-sb" style={{ background: "#fff", padding: "7px 11px" }} key={dir}>
-                        <span className="mono">{dir}</span>
-                        <div className="row">
-                          <button className="btn btn-o btn-s" onClick={() => api.openInExplorer(dir)}><FolderOpen size={12} /></button>
-                          <button className="btn btn-o btn-s" onClick={() => setDraftDedup({ ...draftDedup, scanDirs: draftDedup.scanDirs.filter((x) => x !== dir) })}>移除</button>
+                    {!draftDedup.scanDirs.length ? <div className="xs">尚未添加查重目录，请点击「浏览选择文件夹…」、上方快捷预设按钮，或粘贴局域网 NAS 共享文件夹路径（自动调用系统 Windows 凭据验证权限）。</div> : draftDedup.scanDirs.map((dir) => {
+                      const chk = dedupDirChecks[dir.trim().toLowerCase()];
+                      return (
+                        <div className="item-box row-sb" style={{ background: chk && !chk.reachable ? "#fffbeb" : "#fff", padding: "7px 11px" }} key={dir}>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div className="row">
+                              <span className="mono">{dir}</span>
+                              {chk && (
+                                <span className={`badge ${chk.reachable ? "b-safe" : "b-warn"}`}>
+                                  {chk.statusLabel}
+                                </span>
+                              )}
+                            </div>
+                            {chk && !chk.reachable && (
+                              <div className="xs" style={{ color: "#b45309", marginTop: 2 }}>{chk.detail}</div>
+                            )}
+                          </div>
+                          <div className="row" style={{ flexShrink: 0 }}>
+                            <button className="btn btn-o btn-s" onClick={() => api.openInExplorer(dir)}><FolderOpen size={12} /></button>
+                            <button className="btn btn-o btn-s" onClick={() => setDraftDedup({ ...draftDedup, scanDirs: draftDedup.scanDirs.filter((x) => x !== dir) })}>移除</button>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
+                  {err && tab === "dedup" && (
+                    <div className="banner bn-warn">
+                      <div className="row"><AlertTriangle size={16} /><span>{err}</span></div>
+                      <button className="btn btn-o btn-s" onClick={() => setErr(null)}>关闭</button>
+                    </div>
+                  )}
+                  {busy === "dedup" && (
+                    <div className="banner bn-info" style={{ alignItems: "center" }}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div className="row">
+                          <RefreshCw size={15} className="spin" />
+                          <b>{dedupProgress?.stageLabel || "正在连接目录并启动三级漏斗查重引擎…"}</b>
+                          {dedupProgress && (
+                            <span className="badge b-safe">
+                              已扫达标文件 {dedupProgress.scannedFiles} 个
+                              {dedupProgress.matchedCandidates > 0 ? ` · 进度 ${dedupProgress.processedCandidates}/${dedupProgress.matchedCandidates}` : ""}
+                              {dedupProgress.skippedDeniedDirs > 0 ? ` · 自动跳过无权限子目录 ${dedupProgress.skippedDeniedDirs} 个` : ""}
+                              {` · ${(dedupProgress.elapsedMs / 1000).toFixed(1)}s`}
+                            </span>
+                          )}
+                        </div>
+                        {dedupProgress?.currentPath && (
+                          <div className="mono" style={{ marginTop: 3, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                            当前位置：{dedupProgress.currentPath}
+                          </div>
+                        )}
+                      </div>
+                      <button className="btn btn-o btn-s" onClick={() => { void api.cancelDedupScan(); }}>
+                        停止本次扫描
+                      </button>
+                    </div>
+                  )}
                   <div className="row-sb" style={{ marginTop: 6 }}>
-                    <span className="xs">原件留存策略：正式项目目录 &gt; 桌面 &gt; 微信/企微 &gt; 下载临时区；同级按最早修改+创建时间留存原件，微信重复件默认勾选，跨项目同名 CAD 图框默认防断链保护。</span>
+                    <span className="xs">原件留存策略：正式项目/NAS目录 &gt; 桌面 &gt; 微信/企微 &gt; 下载临时区；同级按最早时间留存原件，NAS 查重自动联动系统 Windows 凭据并豁免无权限子目录与 #snapshot 快照。</span>
                     <div className="row">
-                      <button className="btn btn-o" disabled={busy !== ""} onClick={() => void runAct("dedup", "保存查重设置失败", async () => {
+                      <button className="btn btn-o" disabled={busy !== ""} onClick={() => void runAct("dedupSave", "保存查重设置失败", async () => {
                         setDedupMsg(null);
                         const st = await api.saveDedupSettings(draftDedup);
                         setDedupInfo(st); setDraftDedup(st.config); setSchedStatus(await api.getScheduleInfo());
                         setDedupMsg(st.config.enabled && st.config.scanDirs.length > 0 ? "已保存并激活 Windows 闲时无感查重探针！" : "已保存查重配置（后台自动查重已关闭）。");
-                      })}><CalendarClock size={15} /><span>{busy === "dedup" ? "处理中..." : "保存闲时规则"}</span></button>
+                      })}><CalendarClock size={15} /><span>{busy === "dedupSave" ? "保存中..." : "保存闲时规则"}</span></button>
                       <button className="btn btn-p" disabled={busy !== "" || !draftDedup.scanDirs.length} onClick={() => void runAct("dedup", "查重扫描中止", async () => {
                         setDedupMsg(null); setDedupTypes(new Set()); setDedupLimit(80);
                         const rep = await api.runDedupNow(draftDedup);
                         setDedupReport(rep); setDedupSelected(buildSmartDedupSet(rep, cfg?.excludedPaths));
                         const st = await api.getDedupState(); if (st) { setDedupInfo(st); setDraftDedup(st.config); }
-                        setDedupMsg(`扫描完成（耗时 ${rep.durationMs} ms，增量缓存命中 ${rep.cacheHits} 项）：共发现 ${rep.groups.length} 组重复文件，可省 ${fmtBytes(rep.totalWastedBytes)}。`);
-                      })}><Search size={15} className={busy === "dedup" ? "spin" : ""} /><span>{busy === "dedup" ? "三级漏斗极速查重中..." : "立即扫描查重"}</span></button>
+                        const deniedNote = (rep.skippedDeniedDirs ?? 0) > 0 ? `（已按当前账号权限自动跳过 ${rep.skippedDeniedDirs} 个无权访问的子目录）` : "";
+                        setDedupMsg(`扫描完成（耗时 ${rep.durationMs} ms，共扫描 ${rep.scannedFiles} 个达标文件，增量缓存命中 ${rep.cacheHits} 项）${deniedNote}：共发现 ${rep.groups.length} 组重复文件，可省 ${fmtBytes(rep.totalWastedBytes)}。`);
+                      })}><Search size={15} className={busy === "dedup" ? "spin" : ""} /><span>{busy === "dedup" ? "正在扫描查重..." : "立即扫描查重"}</span></button>
                     </div>
                   </div>
                 </div>
@@ -1031,7 +1128,10 @@ export const App: React.FC = () => {
                     {dedupReport && (
                       <>
                         <span className="badge b-gray">{dedupReport.triggerMode === "idle_auto" ? "闲时后台自动生成" : "手动扫描生成"} · {dedupReport.scannedAt}</span>
-                        <span className="badge b-safe">耗时 {dedupReport.durationMs} ms · 增量缓存命中 {dedupReport.cacheHits} 项</span>
+                        <span className="badge b-safe">耗时 {dedupReport.durationMs} ms · 已扫 {dedupReport.scannedFiles} 项 · 缓存命中 {dedupReport.cacheHits} 项</span>
+                        {(dedupReport.skippedDeniedDirs ?? 0) > 0 && (
+                          <span className="badge b-info">已跳过无权限子目录 {dedupReport.skippedDeniedDirs} 个</span>
+                        )}
                       </>
                     )}
                   </div>
@@ -1128,6 +1228,12 @@ export const App: React.FC = () => {
                 </div>
               )}
 
+              {dedupReport?.warnings && dedupReport.warnings.length > 0 && (
+                <div className="banner bn-warn" style={{ flexDirection: "column", alignItems: "flex-start", gap: 4 }}>
+                  <b>⚠️ 部分配置的目录未能读取（其余有效目录已完成查重）：</b>
+                  {dedupReport.warnings.map((w, idx) => <div key={idx} className="xs">• {w}</div>)}
+                </div>
+              )}
               {dedupReport?.interruptedByUser && <div className="banner bn-info"><span>💡 上次闲时扫描期间检测到您操作键鼠，已在 10ms 内自动无感暂停并保存增量哈希断点，下次空闲将继续完成。</span></div>}
               {!dedupReport ? <div className="xs">暂无查重报告。配置好上方查重目录后，可等待电脑空闲自动生成，或点击「立即扫描查重」。</div>
                 : !dedupReport.groups.length ? <div className="banner bn-ok"><CheckCircle2 size={17} /><span>所选文件夹非常干净，未发现任何完全相同的重复文件（已扫描 {dedupReport.scannedFiles} 个达标文件）。</span></div>
@@ -1157,6 +1263,7 @@ export const App: React.FC = () => {
                           const lockSurvivor = whitelisted || (!checked && uncheckedCnt <= 1);
                           const isCautionRole = f.roleTag.includes("防参照断链") || f.roleTag.includes("CAD配置");
                           const showCreatedDiff = f.createdTs > 0 && Math.abs(f.createdTs - f.modifiedTs) >= 2000;
+                          const isNasFile = f.path.startsWith("\\\\") || Boolean(dedupReport?.hasNetworkFiles && !/^[a-ce-f]:\\/i.test(f.path));
                           return (
                             <div className="rule row-sb" style={{ padding: "9px 14px", background: lockSurvivor ? "#f0fdf4" : undefined }} key={f.path}>
                               <label className="row" style={{ flex: 1, minWidth: 0, cursor: lockSurvivor ? "not-allowed" : "pointer", flexWrap: "nowrap" }} title={whitelisted ? "该文件位于保护目录白名单内，已强制豁免清理" : lockSurvivor ? "每组强制保留至少 1 份原件；如需改删此文件，请先取消同组其他勾选" : ""}>
@@ -1164,7 +1271,7 @@ export const App: React.FC = () => {
                                 <div style={{ minWidth: 0 }}>
                                   <div className="row">
                                     <b>{f.name}</b>
-                                    <span className={`badge ${checked ? "b-warn" : "b-safe"}`}>{whitelisted ? "白名单保护中" : checked ? "待移入回收站" : lockSurvivor ? "保留原件（保底锁）" : "保留"}</span>
+                                    <span className={`badge ${checked ? "b-warn" : "b-safe"}`}>{whitelisted ? "白名单保护中" : checked ? (f.path.startsWith("\\\\") || isNasFile ? "待从 NAS 删除" : "待移入回收站") : lockSurvivor ? "保留原件（保底锁）" : "保留"}</span>
                                     {f.isEarliest && <span className="badge b-safe">最早时间</span>}
                                     {f.roleTag && <span className={`badge ${isCautionRole ? "b-warn" : "b-gray"}`}>{f.roleTag}</span>}
                                     <span className="xs">修改: {fmtDateTime(f.modifiedTs)}{showCreatedDiff ? ` · 创建: ${fmtDateTime(f.createdTs)}` : ""}</span>
@@ -1193,7 +1300,11 @@ export const App: React.FC = () => {
                   )}
 
                   <div className="foot-bar row-sb">
-                    <span className="sub">🛡️ 双重防呆保护：每组必留 ≥1 份未改动原件 + 批量移入 Windows 回收站可随时还原</span>
+                    <span className="sub">
+                      {dedupReport.hasNetworkFiles
+                        ? "🛡️ 双重防呆保护：每组必留 ≥1 份原件 · 本机文件移入回收站，NAS 文件按当前凭据账号直接删除（若 NAS 已开 #recycle 则进 NAS 回收站；只读无权限文件自动安全保留）"
+                        : "🛡️ 双重防呆保护：每组必留 ≥1 份未改动原件 + 批量移入 Windows 回收站可随时还原"}
+                    </span>
                     <div className="row">
                       <span>
                         {dedupTypes.size > 0 && dedupSelStats.count !== filteredSelStats.count
@@ -1206,9 +1317,17 @@ export const App: React.FC = () => {
                         const res = await api.deleteDedupFiles(Array.from(dedupSelected));
                         setDedupReport(res.report); setDedupSelected(buildSmartDedupSet(res.report, cfg?.excludedPaths));
                         setDedupInfo((p) => (p ? { ...p, lastReport: res.report } : p));
-                        setDedupMsg(`已安全移入系统回收站 ${res.deletedCount} 个副本，释放空间 ${fmtBytes(res.freedBytes)}${res.skippedModifiedOrProtected > 0 ? `（自动保护跳过 ${res.skippedModifiedOrProtected} 个近期变动、保底原件或超回收站配额项）` : ""}！`);
+                        const nasCnt = res.nasDeletedCount ?? 0;
+                        const permCnt = res.permissionDeniedCount ?? 0;
+                        const otherSkip = Math.max(0, res.skippedModifiedOrProtected - permCnt);
+                        const delBreakdown = nasCnt > 0
+                          ? (res.deletedCount > nasCnt ? `已清理 ${res.deletedCount} 个副本（本机回收站 ${res.deletedCount - nasCnt} 个 + NAS 直接删除 ${nasCnt} 个）` : `已从局域网 NAS 直接删除 ${nasCnt} 个重复副本`)
+                          : `已安全移入系统回收站 ${res.deletedCount} 个副本`;
+                        const permNote = permCnt > 0 ? `；检测到 ${permCnt} 个文件当前 NAS 账号仅只读/无删除权限，已自动安全保留并跳过` : "";
+                        const otherNote = otherSkip > 0 ? `（另保护跳过 ${otherSkip} 个被占用、近期变动或保底原件）` : "";
+                        setDedupMsg(`${delBreakdown}，共释放空间 ${fmtBytes(res.freedBytes)}${permNote}${otherNote}！`);
                         await syncDiskAndHist();
-                      })}><Trash2 size={15} /><span>{busy === "dedupDel" ? "正在批量移入回收站..." : "将所选副本移入回收站"}</span></button>
+                      })}><Trash2 size={15} /><span>{busy === "dedupDel" ? "正在执行安全清理..." : dedupReport.hasNetworkFiles ? "清理所选副本（NAS按权限直删）" : "将所选副本移入回收站"}</span></button>
                     </div>
                   </div>
                 </>

@@ -28,22 +28,258 @@ extern "system" {
     fn IsUserAnAdmin() -> i32;
 }
 
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct NetResourceW {
+    dw_scope: u32,
+    dw_type: u32,
+    dw_display_type: u32,
+    dw_usage: u32,
+    lp_local_name: *const u16,
+    lp_remote_name: *const u16,
+    lp_comment: *const u16,
+    lp_provider: *const u16,
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "mpr")]
+extern "system" {
+    fn WNetAddConnection2W(
+        lp_net_resource: *const NetResourceW,
+        lp_password: *const u16,
+        lp_user_name: *const u16,
+        dw_flags: u32,
+    ) -> u32;
+    fn WNetGetConnectionW(lp_local_name: *const u16, lp_remote_name: *mut u16, lpn_length: *mut u32) -> u32;
+}
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct CredFileTime {
+    dw_low_date_time: u32,
+    dw_high_date_time: u32,
+}
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct WinCredentialW {
+    flags: u32,
+    cred_type: u32,
+    target_name: *mut u16,
+    comment: *mut u16,
+    last_written: CredFileTime,
+    credential_blob_size: u32,
+    credential_blob: *mut u8,
+    persist: u32,
+    attribute_count: u32,
+    attributes: *mut core::ffi::c_void,
+    target_alias: *mut u16,
+    user_name: *mut u16,
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "advapi32")]
+extern "system" {
+    fn CredEnumerateW(
+        filter: *const u16,
+        flags: u32,
+        count: *mut u32,
+        credentials: *mut *mut *mut WinCredentialW,
+    ) -> i32;
+    fn CredFree(buffer: *const core::ffi::c_void);
+}
+
+/// 统一规范化 Windows 本地与局域网 SMB/UNC 路径：
+/// 彻底修复 `fs::canonicalize` / `rfd` 返回 `\\?\UNC\192.168.76.252\share` 时被误截断为无效相对路径 `UNC\192.168.76.252\share` 的核心 Bug，
+/// 同时自动兼容 `smb://IP/共享`、`//IP/共享` 以及旧配置残留的 `UNC\IP\共享` 格式。
+pub fn clean_win_path(raw: &str) -> String {
+    let t = raw.trim().trim_matches('"');
+    if t.is_empty() {
+        return String::new();
+    }
+    if t.len() > 6 && t[..6].eq_ignore_ascii_case("smb://") {
+        let rest = t[6..].trim_start_matches('/').replace('/', "\\");
+        return format!(r"\\{rest}");
+    }
+    if t.len() >= 8 && (t[..8].eq_ignore_ascii_case(r"\\?\UNC\") || t[..8].eq_ignore_ascii_case(r"\??\UNC\")) {
+        return format!(r"\\{}", &t[8..]);
+    }
+    if let Some(rest) = t.strip_prefix(r"\\?\").or_else(|| t.strip_prefix(r"\??\")) {
+        return rest.to_string();
+    }
+    if t.len() > 4 && (t[..4].eq_ignore_ascii_case("UNC\\") || t[..4].eq_ignore_ascii_case("UNC/")) {
+        let rest = t[4..].replace('/', "\\");
+        if rest.contains('\\') && !Path::new(t).exists() {
+            return format!(r"\\{rest}");
+        }
+    }
+    #[cfg(target_os = "windows")]
+    if t.starts_with("//") {
+        let rest = t.trim_start_matches('/').replace('/', "\\");
+        return format!(r"\\{rest}");
+    }
+    t.to_string()
+}
+
+pub fn extract_unc_host(path_str: &str) -> Option<String> {
+    let clean = clean_win_path(path_str).replace('/', "\\");
+    let rest = clean.strip_prefix(r"\\")?;
+    let host = rest.split('\\').find(|s| !s.is_empty())?;
+    (host != "." && host != "?").then(|| host.to_string())
+}
+
+pub fn extract_unc_share_root(path_str: &str) -> Option<String> {
+    let clean = clean_win_path(path_str).replace('/', "\\");
+    let rest = clean.strip_prefix(r"\\")?;
+    let mut it = rest.split('\\').filter(|s| !s.is_empty());
+    let server = it.next()?;
+    let share = it.next()?;
+    if server == "." || server == "?" {
+        return None;
+    }
+    Some(format!(r"\\{server}\{share}"))
+}
+
+pub fn is_bare_unc_server_only(path_str: &str) -> bool {
+    let clean = clean_win_path(path_str).replace('/', "\\");
+    if let Some(rest) = clean.strip_prefix(r"\\") {
+        let segs: Vec<&str> = rest.split('\\').filter(|s| !s.is_empty()).collect();
+        return segs.len() == 1 && segs[0] != "." && segs[0] != "?";
+    }
+    false
+}
+
+pub fn cred_target_matches_host(target_raw: &str, host: &str) -> bool {
+    let t = target_raw.trim().to_ascii_lowercase();
+    let h = host.trim().to_ascii_lowercase();
+    if t.is_empty() || h.is_empty() {
+        return false;
+    }
+    let stripped = t
+        .rsplit_once("target=")
+        .map(|(_, rhs)| rhs)
+        .unwrap_or(t.as_str())
+        .trim_start_matches('\\');
+    stripped == h || stripped.starts_with(&format!("{h}\\")) || stripped.starts_with(&format!("{h}/"))
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn pwstr_to_string(ptr: *const u16) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    let mut len = 0usize;
+    while len < 4096 && *ptr.add(len) != 0 {
+        len += 1;
+    }
+    String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
+}
+
+/// 从 Windows 凭据管理器 (`CredEnumerateW`) 查询目标 NAS 主机（如 `192.168.76.252`）已保存的凭据用户名（绝不落盘或外泄密码）
+#[cfg(target_os = "windows")]
+fn find_windows_cred_for_host(host: &str) -> Option<(String, Option<Vec<u16>>)> {
+    unsafe {
+        let mut count: u32 = 0;
+        let mut arr_ptr: *mut *mut WinCredentialW = std::ptr::null_mut();
+        if CredEnumerateW(std::ptr::null(), 0, &mut count, &mut arr_ptr) == 0 || arr_ptr.is_null() {
+            return None;
+        }
+        let mut matched: Option<(u8, String, Option<Vec<u16>>)> = None;
+        for i in 0..(count as usize) {
+            let c_ptr = *arr_ptr.add(i);
+            if c_ptr.is_null() {
+                continue;
+            }
+            let cred = &*c_ptr;
+            let target = pwstr_to_string(cred.target_name);
+            if !cred_target_matches_host(&target, host) {
+                continue;
+            }
+            let user = pwstr_to_string(cred.user_name);
+            if user.trim().is_empty() {
+                continue;
+            }
+            // DOMAIN_PASSWORD (2) 优先级最高，其次 GENERIC (1)
+            let prio = if cred.cred_type == 2 { 0u8 } else { 1u8 };
+            let blob_w = if cred.credential_blob_size >= 2
+                && cred.credential_blob_size <= 1024
+                && cred.credential_blob_size % 2 == 0
+                && !cred.credential_blob.is_null()
+            {
+                let u16_len = (cred.credential_blob_size / 2) as usize;
+                let bytes = std::slice::from_raw_parts(cred.credential_blob, cred.credential_blob_size as usize);
+                let mut v = Vec::with_capacity(u16_len + 1);
+                for ch in bytes.chunks_exact(2) {
+                    let u = u16::from_le_bytes([ch[0], ch[1]]);
+                    if u != 0 {
+                        v.push(u);
+                    }
+                }
+                v.push(0);
+                Some(v)
+            } else {
+                None
+            };
+            if matched.as_ref().map_or(true, |(best_p, _, _)| prio < *best_p) {
+                matched = Some((prio, user, blob_w));
+            }
+        }
+        CredFree(arr_ptr as *const core::ffi::c_void);
+        matched.map(|(_, u, b)| (u, b))
+    }
+}
+
+pub fn lookup_windows_stored_cred_user(host: &str) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        return find_windows_cred_for_host(host).map(|(mut u, mut b)| {
+            if let Some(ref mut v) = b {
+                v.fill(0);
+            }
+            // 若形如 "192.168.76.252\zhangsan"，提取干净易读的用户名同时保留域前缀兼容展示
+            if let Some((prefix, short)) = u.split_once('\\') {
+                if prefix.eq_ignore_ascii_case(host) && !short.trim().is_empty() {
+                    u = short.trim().to_string();
+                }
+            }
+            u
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = host;
+        None
+    }
+}
+
+pub fn humanize_win_err_code(code: i32, raw_fallback: &str) -> String {
+    match code {
+        5 => "拒绝访问（错误码 5：当前 Windows 凭据中的 NAS 账号无该目录访问或删除权限）".into(),
+        19 => "目标目录处于只读保护状态（错误码 19：当前 NAS 账号对该目录仅只读权限）".into(),
+        32 | 33 => "文件或文件夹正被其他程序或同事打开占用（错误码 32）".into(),
+        39 | 112 => "目标磁盘或当前 NAS 账号空间配额已满（错误码 112）".into(),
+        53 => "找不到局域网 NAS 路径（错误码 53：请检查 NAS 192.168.76.252 等服务器是否在线及网络连通性）".into(),
+        64 => "指定的局域网 NAS 连接已中断（错误码 64）".into(),
+        67 => "找不到该 NAS 共享文件夹名称（错误码 67：请核对共享名拼写，格式如 \\\\192.168.76.252\\共享名\\文件夹）".into(),
+        86 | 1326 => "Windows 凭据中的 NAS 用户名或密码校验未通过（错误码 1326：请在系统「凭据管理器 -> Windows 凭据」核对更新）".into(),
+        1219 => "同一台 NAS 已用另一个账号保持连接（错误码 1219）".into(),
+        1314 => "当前系统账号缺少所需特权（错误码 1314）".into(),
+        1909 => "该 NAS 登录账号已被安全策略临时锁定（错误码 1909）".into(),
+        2250 => "该网络映射连接已断开或不存在（错误码 2250）".into(),
+        _ => {
+            if raw_fallback.contains("FormatMessageW") || raw_fallback.contains("15105") || raw_fallback.is_empty() {
+                format!("系统或网络文件操作失败（错误码 {code}）")
+            } else {
+                format!("{raw_fallback}（错误码 {code}）")
+            }
+        }
+    }
+}
+
 /// 将 Windows 原生 I/O 错误（含缺失语言包导致的 FormatMessageW 15105 乱码）转译为清晰可读的中文诊断
 pub fn humanize_io_err(e: &std::io::Error) -> String {
     match e.raw_os_error() {
-        Some(5) => "拒绝访问（错误码 5：目标目录已被本机其他登录账号权限锁定、受安全软件拦截或该分区限制普通用户写入）".into(),
-        Some(19) => "目标磁盘处于只读写保护状态（错误码 19）".into(),
-        Some(32) | Some(33) => "文件或文件夹正被其他程序或已打开的资源管理器窗口占用（错误码 32）".into(),
-        Some(39) | Some(112) => "目标磁盘剩余空间或当前账号的磁盘配额已满（错误码 112）".into(),
-        Some(1314) => "当前系统账号缺少所需特权（错误码 1314）".into(),
-        Some(code) => {
-            let raw = e.to_string();
-            if raw.contains("FormatMessageW") || raw.contains("15105") {
-                format!("系统文件操作失败（错误码 {code}）")
-            } else {
-                format!("{raw}（错误码 {code}）")
-            }
-        }
+        Some(code) => humanize_win_err_code(code, &e.to_string()),
         None => e.to_string(),
     }
 }
@@ -125,8 +361,14 @@ pub fn resolve_user_isolated_root(mount_point: &str, base_folder: &str) -> (Path
     (primary, false, Some("目标盘符路径不存在或不可访问".into()))
 }
 
-/// 通用零锁多核工作窃取并行折叠器（供扫描、极速删除、WPS 并行搬家统一复用）
-pub fn par_fold<T, S, Init, Work, Merge>(items: &[T], init: Init, work: Work, merge: Merge) -> S
+/// 通用零锁多核工作窃取并行折叠器（支持按本地磁盘/局域网 NAS 自定义最大并发度，防打满 NAS 机械盘寻道）
+pub fn par_fold_limit<T, S, Init, Work, Merge>(
+    items: &[T],
+    max_workers: usize,
+    init: Init,
+    work: Work,
+    merge: Merge,
+) -> S
 where
     T: Sync,
     S: Send,
@@ -137,8 +379,10 @@ where
     if items.is_empty() {
         return init();
     }
+    let cap = max_workers.max(1);
     let workers = std::thread::available_parallelism()
-        .map_or(4, |n| n.get().clamp(2, 8))
+        .map_or(4, |n| n.get().clamp(1, 8))
+        .min(cap)
         .min(items.len());
     let cur = AtomicUsize::new(0);
     std::thread::scope(|scope| {
@@ -160,6 +404,17 @@ where
             .filter_map(|h| h.join().ok())
             .fold(init(), merge)
     })
+}
+
+pub fn par_fold<T, S, Init, Work, Merge>(items: &[T], init: Init, work: Work, merge: Merge) -> S
+where
+    T: Sync,
+    S: Send,
+    Init: Fn() -> S + Sync,
+    Work: Fn(&mut S, &T) + Sync,
+    Merge: Fn(S, S) -> S,
+{
+    par_fold_limit(items, 8, init, work, merge)
 }
 
 fn is_dir_reparse_entry(e: &walkdir::DirEntry) -> bool {
@@ -303,17 +558,26 @@ pub fn copy_dir_parallel_verified(
 }
 
 fn norm_path_segments(s: &str) -> Vec<String> {
-    s.trim().trim_start_matches(r"\\?\").replace('/', "\\")
-        .split('\\').filter(|seg| !seg.is_empty()).map(|seg| seg.to_ascii_lowercase()).collect()
+    clean_win_path(s)
+        .replace('/', "\\")
+        .split('\\')
+        .filter(|seg| !seg.is_empty())
+        .map(|seg| seg.to_ascii_lowercase())
+        .collect()
 }
 
 pub fn parse_excluded(raw: &[String]) -> Vec<Vec<String>> {
     let mut out = Vec::new();
     for s in raw {
-        let segs = norm_path_segments(s);
+        let cleaned = clean_win_path(s);
+        let segs = norm_path_segments(&cleaned);
         if !segs.is_empty() && !out.contains(&segs) { out.push(segs); }
+        if let Some(unc) = resolve_mapped_drive_to_unc(&cleaned) {
+            let u_segs = norm_path_segments(&unc);
+            if !u_segs.is_empty() && !out.contains(&u_segs) { out.push(u_segs); }
+        }
         // 同时收录 canonicalize 后的长路径与软链接真实物理目标（彻底解决 Windows 8.3 短路径 ADMINI~1 与资料夹软链接白名单失配漏洞！）
-        if let Ok(canon) = fs::canonicalize(s.trim()) {
+        if let Ok(canon) = fs::canonicalize(&cleaned) {
             let c_segs = norm_path_segments(&canon.to_string_lossy());
             if !c_segs.is_empty() && !out.contains(&c_segs) { out.push(c_segs); }
         }
@@ -323,36 +587,185 @@ pub fn parse_excluded(raw: &[String]) -> Vec<Vec<String>> {
 
 pub fn is_excluded(path: &Path, excluded: &[Vec<String>]) -> bool {
     if excluded.is_empty() { return false; }
-    let segs = norm_path_segments(&path.to_string_lossy());
-    excluded.iter().any(|ex| segs.len() >= ex.len() && segs[..ex.len()] == ex[..])
+    let p_str = clean_win_path(&path.to_string_lossy());
+    let segs = norm_path_segments(&p_str);
+    if excluded.iter().any(|ex| segs.len() >= ex.len() && segs[..ex.len()] == ex[..]) {
+        return true;
+    }
+    if let Some(unc) = resolve_mapped_drive_to_unc(&p_str) {
+        let u_segs = norm_path_segments(&unc);
+        if excluded.iter().any(|ex| u_segs.len() >= ex.len() && u_segs[..ex.len()] == ex[..]) {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn pick_folders() -> Vec<String> {
     rfd::FileDialog::new()
-        .set_title("选择文件夹（可按住 Ctrl 或 Shift 多选）")
+        .set_title("选择文件夹（支持本机磁盘与局域网 NAS 共享目录，可按住 Ctrl/Shift 多选）")
         .pick_folders()
         .unwrap_or_default()
         .into_iter()
-        .map(|p| p.to_string_lossy().trim_start_matches(r"\\?\").to_string())
+        .map(|p| clean_win_path(&p.to_string_lossy()))
         .collect()
 }
 
 pub fn pick_single_file() -> Option<String> {
     rfd::FileDialog::new()
-        .set_title("选择被占用的文件")
+        .set_title("选择文件")
         .pick_file()
-        .map(|p| p.to_string_lossy().trim_start_matches(r"\\?\").to_string())
+        .map(|p| clean_win_path(&p.to_string_lossy()))
 }
 
 pub fn read_junction_target(path: &Path) -> Option<String> {
     #[cfg(target_os = "windows")]
     if junction::exists(path).unwrap_or(false) {
         if let Ok(t) = junction::get_target(path) {
-            return Some(t.to_string_lossy().trim_start_matches(r"\??\").trim_start_matches(r"\\?\").to_string());
+            return Some(clean_win_path(&t.to_string_lossy()));
         }
     }
     fs::symlink_metadata(path).ok().filter(|m| m.file_type().is_symlink())
-        .and_then(|_| fs::read_link(path).ok()).map(|t| t.to_string_lossy().into_owned())
+        .and_then(|_| fs::read_link(path).ok()).map(|t| clean_win_path(&t.to_string_lossy()))
+}
+
+/// 解析网络映射盘符（如 `Z:\设计部\图纸`）对应的真实 SMB UNC 路径（如 `\\192.168.76.252\share\设计部\图纸`），
+/// 同时支持普通桌面会话 `WNetGetConnectionW` 与管理员提权会话下的 `HKCU\Network\<盘符>\RemotePath` 注册表回退穿透！
+pub fn resolve_mapped_drive_to_unc(path_str: &str) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        let clean = clean_win_path(path_str).replace('/', "\\");
+        let bytes = clean.as_bytes();
+        if bytes.len() < 2 || bytes[1] != b':' || !bytes[0].is_ascii_alphabetic() {
+            return None;
+        }
+        let letter = (bytes[0] as char).to_ascii_uppercase();
+        let rest = clean[2..].trim_start_matches('\\');
+        let local_w: [u16; 3] = [letter as u16, b':' as u16, 0];
+        let mut remote_base: Option<String> = None;
+        unsafe {
+            let mut buf = [0u16; 512];
+            let mut len = buf.len() as u32;
+            if WNetGetConnectionW(local_w.as_ptr(), buf.as_mut_ptr(), &mut len) == 0 {
+                let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                let s = String::from_utf16_lossy(&buf[..end]).trim().trim_end_matches('\\').to_string();
+                if s.starts_with(r"\\") {
+                    remote_base = Some(s);
+                }
+            }
+        }
+        if remote_base.is_none() {
+            use crate::optimizer::{win_reg, HiveKind, SavedRegVal};
+            let subkey = format!(r"Network\{letter}");
+            if let SavedRegVal::Sz(s) = win_reg::query_value(HiveKind::Hkcu, &subkey, "RemotePath") {
+                let trimmed = s.trim().trim_end_matches('\\');
+                if trimmed.starts_with(r"\\") {
+                    remote_base = Some(trimmed.to_string());
+                }
+            }
+        }
+        return remote_base.map(|base| {
+            if rest.is_empty() { base } else { format!(r"{base}\{rest}") }
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path_str;
+        None
+    }
+}
+
+pub fn is_network_path(path: &Path) -> bool {
+    let clean = clean_win_path(&path.to_string_lossy());
+    if clean.starts_with(r"\\") || clean.starts_with("//") {
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let bytes = clean.as_bytes();
+        if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+            let root_w: [u16; 4] = [bytes[0].to_ascii_uppercase() as u16, b':' as u16, b'\\' as u16, 0];
+            // DRIVE_REMOTE == 4
+            if unsafe { GetDriveTypeW(root_w.as_ptr()) } == 4 {
+                return true;
+            }
+            if resolve_mapped_drive_to_unc(&clean).is_some() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 枚举当前用户已挂载的局域网映射网络驱动器（供查重页面快捷一键添加）
+pub fn list_mounted_network_drives() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    #[cfg(target_os = "windows")]
+    {
+        for b in b'D'..=b'Z' {
+            let drive = format!("{}:\\", b as char);
+            let root_w: [u16; 4] = [b as u16, b':' as u16, b'\\' as u16, 0];
+            let dtype = unsafe { GetDriveTypeW(root_w.as_ptr()) };
+            if dtype == 4 {
+                let unc = resolve_mapped_drive_to_unc(&drive).unwrap_or_default();
+                out.push((drive, unc));
+            } else if let Some(unc) = resolve_mapped_drive_to_unc(&drive) {
+                out.push((drive, unc));
+            }
+        }
+    }
+    out
+}
+
+/// 自动唤醒当前进程对目标 NAS 共享的 SMB 会话：
+/// 若当前进程会话尚未建立连接（例如休眠重连或管理员提权隔离了普通桌面会话），自动调用 `WNetAddConnection2W`
+/// 指示 Windows LSASS 直接携带「Windows 凭据管理器」中已保存的目标 NAS（如 `192.168.76.252`）用户名与密码完成无感挂载认证。
+/// 返回在 Windows 凭据管理器中识别到的该 NAS 凭据用户名（若有）。
+pub fn ensure_smb_share_connected(path_str: &str) -> Option<String> {
+    let mut unc = clean_win_path(path_str);
+    if !unc.starts_with(r"\\") {
+        if let Some(mapped_unc) = resolve_mapped_drive_to_unc(&unc) {
+            unc = mapped_unc;
+        }
+    }
+    let host = extract_unc_host(&unc)?;
+    let cred_user = lookup_windows_stored_cred_user(&host);
+    let Some(share_root) = extract_unc_share_root(&unc) else {
+        return cred_user;
+    };
+
+    if fs::read_dir(&unc).is_ok() || fs::read_dir(&share_root).is_ok() {
+        return cred_user;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let to_w = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+        let remote_w = to_w(&share_root);
+        let nr = NetResourceW {
+            dw_scope: 0,
+            dw_type: 1, // RESOURCETYPE_DISK
+            dw_display_type: 0,
+            dw_usage: 0,
+            lp_local_name: std::ptr::null(),
+            lp_remote_name: remote_w.as_ptr(),
+            lp_comment: std::ptr::null(),
+            lp_provider: std::ptr::null(),
+        };
+        // 第 1 步：传入 (NULL, NULL)，由系统 MPR + LSASS 自动调取 Windows 凭据管理器中该 IP/主机的凭据建立连接
+        let rc = unsafe { WNetAddConnection2W(&nr, std::ptr::null(), std::ptr::null(), 0) };
+        if rc != 0 {
+            // 第 2 步：若凭据被存为可读通用凭据 Blob，则内存态瞬时提取连接并立即擦零
+            if let Some((u_raw, Some(mut pass_w))) = find_windows_cred_for_host(&host) {
+                let user_w = to_w(&u_raw);
+                unsafe {
+                    let _ = WNetAddConnection2W(&nr, pass_w.as_ptr(), user_w.as_ptr(), 0);
+                }
+                pass_w.fill(0);
+            }
+        }
+    }
+    cred_user
 }
 
 #[cfg(target_os = "windows")]
@@ -553,7 +966,7 @@ pub fn check_org_permission() -> bool {
 
 pub fn clean_exe_path() -> String {
     std::env::current_exe()
-        .map(|p| p.to_string_lossy().trim_start_matches(r"\\?\").to_string())
+        .map(|p| clean_win_path(&p.to_string_lossy()))
         .unwrap_or_default()
 }
 
@@ -631,9 +1044,21 @@ pub fn empty_c_recycle_bin() -> Result<(), String> {
 }
 
 pub fn reveal_in_explorer(target_path: &str) -> Result<(), String> {
-    let p = Path::new(target_path);
+    let cleaned = clean_win_path(target_path);
+    let _ = ensure_smb_share_connected(&cleaned);
+    let mut p_buf = PathBuf::from(&cleaned);
+    if !p_buf.exists() {
+        if let Some(unc) = resolve_mapped_drive_to_unc(&cleaned) {
+            let _ = ensure_smb_share_connected(&unc);
+            let u_buf = PathBuf::from(&unc);
+            if u_buf.exists() {
+                p_buf = u_buf;
+            }
+        }
+    }
+    let p = p_buf.as_path();
     let actual = if p.exists() { p } else if let Some(par) = p.parent().filter(|x| x.exists()) { par } else {
-        return Err(format!("路径不存在: {target_path}"));
+        return Err(format!("路径不存在或当前凭据账号无访问权限: {cleaned}"));
     };
     #[cfg(target_os = "windows")]
     {
@@ -689,7 +1114,7 @@ pub fn inspect_office_storage_advisors() -> Vec<OfficeStorageAdvisorItem> {
             (sz > 0, sz, path.to_string_lossy().into_owned(), (*advice).to_string())
         } else if path.exists() {
             let real = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
-            let real_s = real.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+            let real_s = clean_win_path(&real.to_string_lossy());
             if !real_s.to_ascii_uppercase().starts_with("C:") {
                 (true, 0, real_s.clone(), format!("✓ 已随资料夹无损位于非 C 盘（{real_s}），不再占用系统盘空间。"))
             } else {
@@ -767,6 +1192,59 @@ mod tests {
         let err5 = std::io::Error::from_raw_os_error(5);
         let msg5 = humanize_io_err(&err5);
         assert!(msg5.contains("拒绝访问") && !msg5.contains("FormatMessageW"));
+
+        // 验证 \\?\UNC\192.168.76.252\... 扩展网络路径、smb://、以及历史破损 UNC\ 路径的零损还原！
+        assert_eq!(
+            clean_win_path(r"\\?\UNC\192.168.76.252\设计院共享\市政组"),
+            r"\\192.168.76.252\设计院共享\市政组"
+        );
+        assert_eq!(
+            clean_win_path(r"\\?\D:\资料备份\图纸"),
+            r"D:\资料备份\图纸"
+        );
+        assert_eq!(
+            clean_win_path("smb://192.168.76.252/设计院共享/市政组"),
+            r"\\192.168.76.252\设计院共享\市政组"
+        );
+        assert_eq!(
+            clean_win_path(r"UNC\192.168.76.252\设计院共享\市政组"),
+            r"\\192.168.76.252\设计院共享\市政组"
+        );
+        assert_eq!(
+            extract_unc_host(r"\\192.168.76.252\设计院共享\市政组").as_deref(),
+            Some("192.168.76.252")
+        );
+        assert_eq!(
+            extract_unc_share_root(r"\\192.168.76.252\设计院共享\市政组\2026").as_deref(),
+            Some(r"\\192.168.76.252\设计院共享")
+        );
+        assert!(is_bare_unc_server_only(r"\\192.168.76.252"));
+        assert!(is_bare_unc_server_only(r"\\192.168.76.252\"));
+        assert!(!is_bare_unc_server_only(r"\\192.168.76.252\设计院共享"));
+        assert!(cred_target_matches_host("Domain:target=192.168.76.252", "192.168.76.252"));
+        assert!(cred_target_matches_host("192.168.76.252", "192.168.76.252"));
+        assert!(cred_target_matches_host(r"\\192.168.76.252\share", "192.168.76.252"));
+        assert!(!cred_target_matches_host("192.168.76.25", "192.168.76.252"));
+
+        // 64 位 Windows 真机验证 CredEnumerateW 凭据枚举 ABI 安全零崩溃（并用 cmdkey 临时写入一条测试凭据再立即清理）
+        #[cfg(target_os = "windows")]
+        {
+            let test_host = "192.168.76.252.octest.local";
+            let add_ok = std::process::Command::new("cmdkey")
+                .args([&format!("/add:{test_host}"), "/user:er_yuan_tester", "/pass:OcTest_123!"])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            if add_ok {
+                let found_user = lookup_windows_stored_cred_user(test_host);
+                let _ = std::process::Command::new("cmdkey")
+                    .args([&format!("/delete:{test_host}")])
+                    .output();
+                assert_eq!(found_user.as_deref(), Some("er_yuan_tester"));
+            } else {
+                let _ = lookup_windows_stored_cred_user("192.168.76.252");
+            }
+        }
 
         let _ = fs::remove_dir_all(&tmp);
     }

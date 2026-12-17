@@ -417,10 +417,7 @@ pub fn inspect_file_locks(target_path: &str) -> Result<FileLockReport, String> {
     }
 
     // 补充扫描工作目录 (CWD) 或自身程序位于目标文件夹/U盘内的进程（解决命令行或便携软件占住目录导致无法重命名/弹出U盘！）
-    let target_norm = fs::canonicalize(&p)
-        .unwrap_or_else(|_| p.clone())
-        .to_string_lossy()
-        .trim_start_matches(r"\\?\")
+    let target_norm = crate::system::clean_win_path(&fs::canonicalize(&p).unwrap_or_else(|_| p.clone()).to_string_lossy())
         .trim_end_matches('\\')
         .to_ascii_lowercase();
     let prefix = format!("{target_norm}\\");
@@ -429,11 +426,11 @@ pub fn inspect_file_locks(target_path: &str) -> Result<FileLockReport, String> {
         let pid = spid.as_u32();
         if seen_pids.contains(&pid) { continue; }
         let hit_cwd = proc_info.cwd().map_or(false, |cwd| {
-            let c = cwd.to_string_lossy().trim_start_matches(r"\\?\").trim_end_matches('\\').to_ascii_lowercase();
+            let c = crate::system::clean_win_path(&cwd.to_string_lossy()).trim_end_matches('\\').to_ascii_lowercase();
             c == target_norm || c.starts_with(&prefix)
         });
         let hit_exe = proc_info.exe().map_or(false, |ex| {
-            let c = ex.to_string_lossy().trim_start_matches(r"\\?\").to_ascii_lowercase();
+            let c = crate::system::clean_win_path(&ex.to_string_lossy()).to_ascii_lowercase();
             c == target_norm || c.starts_with(&prefix)
         });
         if hit_cwd || hit_exe {
@@ -1277,9 +1274,10 @@ fn discover_chat_roots() -> Vec<(&'static str, PathBuf)> {
     for (lbl, p) in raw_cands {
         if !p.is_dir() { continue; }
         let canon = fs::canonicalize(&p).unwrap_or(p);
-        let key = canon.to_string_lossy().trim_start_matches(r"\\?\").trim_end_matches('\\').to_ascii_lowercase();
+        let clean_c = crate::system::clean_win_path(&canon.to_string_lossy());
+        let key = clean_c.trim_end_matches('\\').to_ascii_lowercase();
         if (key.ends_with("wechat files") || key.ends_with("xwechat_files") || key.ends_with("wxwork")) && seen.insert(key) {
-            out.push((lbl, PathBuf::from(canon.to_string_lossy().trim_start_matches(r"\\?\"))));
+            out.push((lbl, PathBuf::from(clean_c)));
         }
     }
     out

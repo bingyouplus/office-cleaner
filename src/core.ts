@@ -53,7 +53,17 @@ export interface DupGroup {
 export interface DedupReport {
   scannedAt: string; finishedTs: number; durationMs: number; triggerMode: string;
   interruptedByUser: boolean; scannedFiles: number; cacheHits: number;
+  skippedDeniedDirs?: number; hasNetworkFiles?: boolean; warnings?: string[];
   totalWastedBytes: number; groups: DupGroup[];
+}
+export interface DedupProgress {
+  running: boolean; stage: string; stageLabel: string;
+  scannedFiles: number; matchedCandidates: number; processedCandidates: number;
+  skippedDeniedDirs: number; currentPath: string; elapsedMs: number;
+}
+export interface DedupDirCheck {
+  inputPath: string; resolvedPath: string; isNetwork: boolean;
+  reachable: boolean; credUser: string | null; statusLabel: string; detail: string;
 }
 export interface DedupPresetDir { label: string; path: string; }
 export interface DedupOverview {
@@ -61,7 +71,9 @@ export interface DedupOverview {
   presets: DedupPresetDir[]; lastReport: DedupReport | null;
 }
 export interface DedupDeleteResult {
-  freedBytes: number; deletedCount: number; skippedModifiedOrProtected: number; report: DedupReport;
+  freedBytes: number; deletedCount: number;
+  nasDeletedCount?: number; permissionDeniedCount?: number;
+  skippedModifiedOrProtected: number; report: DedupReport;
 }
 export interface AppConfig {
   useRecycleBin: boolean; globalRecentGuardHours: number; excludedPaths: string[];
@@ -318,6 +330,9 @@ export const api = {
   saveDedupSettings: (config: DedupConfig) => call<DedupOverview>("save_dedup_settings", { config }),
   runDedupNow: (config: DedupConfig) => call<DedupReport>("run_dedup_now", { config }),
   deleteDedupFiles: (paths: string[]) => call<DedupDeleteResult>("delete_dedup_files", { paths }),
+  getDedupProgress: () => call<DedupProgress>("get_dedup_progress"),
+  cancelDedupScan: () => call<void>("cancel_dedup_scan"),
+  inspectDedupDirs: (dirs: string[]) => call<DedupDirCheck[]>("inspect_dedup_dirs", { dirs }),
   pickFoldersDialog: () => call<string[]>("pick_folders_dialog"),
   openInExplorer: (path: string) => call<void>("open_in_explorer", { path }),
   getOptimizerState: () => call<OptimizerOverview>("get_optimizer_state"),
