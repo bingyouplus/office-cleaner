@@ -26,5 +26,12 @@ fn main() {
         }
         return;
     }
+    if let Some(pos) = args.iter().position(|a| a == "--relaunch-after-update") {
+        if let Some(pid_str) = args.get(pos + 1) {
+            if let Ok(old_pid) = pid_str.parse::<u32>() {
+                office_cleaner_lib::updater::wait_for_old_process_exit(old_pid, 6_000);
+            }
+        }
+    }
     office_cleaner_lib::run();
 }

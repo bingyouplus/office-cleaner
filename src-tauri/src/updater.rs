@@ -346,23 +346,167 @@ pub(crate) fn http_get_bytes(url: &str, connect_ms: u32, recv_ms: u32, max_bytes
 }
 
 // ============================================================================
-// 4. 启动残留清理、版本检测与事务级原地热替换升级
+// 4. 启动残留清理、进程退出同步等待、版本检测与事务级原地热替换升级
 // ============================================================================
 
-pub fn cleanup_update_remnants_for(exe_path: &Path) {
-    let old_path = PathBuf::from(format!("{}.old", exe_path.display()));
-    let tmp_path = PathBuf::from(format!("{}.new.tmp", exe_path.display()));
-    if old_path.exists() {
-        let _ = fs::remove_file(&old_path);
+#[cfg(target_os = "windows")]
+#[link(name = "kernel32")]
+extern "system" {
+    fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> isize;
+    fn WaitForSingleObject(h_handle: isize, dw_milliseconds: u32) -> u32;
+    fn CloseHandle(h_object: isize) -> i32;
+}
+
+/// 热升级拉起新版进程后，在初始化 WebView2 窗口前等待旧进程彻底退出并释放句柄（零 cmd.exe 依赖，彻底根除 `start \"\"` 弹出 `\\ 找不到网络路径` Bug）
+pub fn wait_for_old_process_exit(old_pid: u32, timeout_ms: u32) {
+    #[cfg(target_os = "windows")]
+    {
+        if old_pid == 0 || old_pid == std::process::id() {
+            return;
+        }
+        unsafe {
+            const PROCESS_SYNCHRONIZE: u32 = 0x0010_0000;
+            let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, old_pid);
+            if h != 0 {
+                let _ = WaitForSingleObject(h, timeout_ms);
+                let _ = CloseHandle(h);
+            }
+        }
     }
-    if tmp_path.exists() {
-        let _ = fs::remove_file(&tmp_path);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (old_pid, timeout_ms);
+    }
+}
+
+/// 若单文件程序名中带有旧版本号（如 `OfficeClean_v1.0.0-beta.3_SingleFile_x64.exe`），升级后自动同步为新版本号文件名；
+/// 若为固定名称（如 `OfficeClean.exe`），则保持原名不变。
+pub fn compute_upgraded_exe_path(current_exe: &Path, new_version: &str) -> PathBuf {
+    let clean_ver = new_version.trim().trim_start_matches(['v', 'V']);
+    if clean_ver.is_empty() {
+        return current_exe.to_path_buf();
+    }
+    let Some(fname) = current_exe.file_name().and_then(|n| n.to_str()) else {
+        return current_exe.to_path_buf();
+    };
+    let lower = fname.to_ascii_lowercase();
+    if !lower.starts_with("officeclean") || !lower.ends_with(".exe") || lower.ends_with("setup.exe") || fname.len() <= 4 {
+        return current_exe.to_path_buf();
+    }
+    let ext_part = &fname[fname.len() - 4..];
+    let stem = &fname[..fname.len() - 4];
+    let sb = stem.as_bytes();
+
+    for i in 1..sb.len() {
+        if !sb[i].is_ascii_digit() {
+            continue;
+        }
+        let (tok_start, has_v) = if (sb[i - 1] == b'v' || sb[i - 1] == b'V')
+            && i >= 2
+            && matches!(sb[i - 2], b'_' | b'-' | b' ')
+        {
+            (i - 1, true)
+        } else if matches!(sb[i - 1], b'_' | b'-' | b' ') {
+            (i, false)
+        } else {
+            continue;
+        };
+
+        // 解析核心 X.Y.Z 段
+        let mut j = i;
+        let mut dots = 0usize;
+        while j < sb.len() && (sb[j].is_ascii_digit() || sb[j] == b'.') {
+            if sb[j] == b'.' {
+                dots += 1;
+            }
+            j += 1;
+        }
+        if dots < 2 || sb[j - 1] == b'.' {
+            continue;
+        }
+        // 可选预发布后缀（如 -beta.3 / -rc.1），遇到 '_' 或空格则停止
+        if j < sb.len() && sb[j] == b'-' {
+            let mut k = j + 1;
+            while k < sb.len() && (sb[k].is_ascii_alphanumeric() || sb[k] == b'.' || sb[k] == b'-') {
+                k += 1;
+            }
+            if k > j + 1 {
+                j = k;
+            }
+        }
+        let prefix_v = if has_v { &stem[tok_start..tok_start + 1] } else { "" };
+        let new_fname = format!("{}{}{clean_ver}{}{ext_part}", &stem[..tok_start], prefix_v, &stem[j..]);
+        return current_exe.with_file_name(new_fname);
+    }
+    current_exe.to_path_buf()
+}
+
+fn collect_remnant_candidates(exe_path: &Path) -> Vec<PathBuf> {
+    let mut list = vec![
+        PathBuf::from(format!("{}.old", exe_path.display())),
+        PathBuf::from(format!("{}.new.tmp", exe_path.display())),
+    ];
+    if let Some(parent) = exe_path.parent() {
+        if let Ok(rd) = fs::read_dir(parent) {
+            for ent in rd.flatten() {
+                let name_l = ent.file_name().to_string_lossy().to_ascii_lowercase();
+                if name_l.starts_with("officeclean")
+                    && (name_l.ends_with(".exe.old") || name_l.ends_with(".exe.new.tmp"))
+                {
+                    let p = ent.path();
+                    if !list.contains(&p) {
+                        list.push(p);
+                    }
+                }
+            }
+        }
+    }
+    list
+}
+
+pub fn cleanup_update_remnants_for(exe_path: &Path) {
+    let mut remaining = Vec::new();
+    for p in collect_remnant_candidates(exe_path) {
+        if p.exists() && fs::remove_file(&p).is_err() {
+            remaining.push(p);
+        }
+    }
+    // 若旧进程刚刚发起退出、Windows 内核尚未完全释放 .exe.old 映像锁，后台轻量重试清理确保目录零残留
+    if !remaining.is_empty() {
+        std::thread::spawn(move || {
+            for _ in 0..6 {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                remaining.retain(|p| p.exists() && fs::remove_file(p).is_err());
+                if remaining.is_empty() {
+                    break;
+                }
+            }
+        });
     }
 }
 
 pub fn cleanup_previous_update_remnants() {
     if let Ok(exe) = std::env::current_exe() {
         cleanup_update_remnants_for(&exe);
+        // 若单文件升级后文件名版本号发生了更新，且旧版已注册定时任务原路径已不存在，自动无感刷新计划任务指向当前新版程序
+        let cur_clean = crate::system::clean_win_path(&exe.to_string_lossy());
+        if !cur_clean.is_empty() {
+            let cfg = crate::models::load_config();
+            if cfg.schedule.enabled {
+                if let Some(ref reg) = cfg.schedule.registered_exe_path {
+                    if !reg.eq_ignore_ascii_case(&cur_clean) && !Path::new(reg).exists() {
+                        let _ = crate::scheduler::apply_schedule_config(cfg.schedule);
+                    }
+                }
+            }
+            if cfg.dedup.enabled && !cfg.dedup.scan_dirs.is_empty() {
+                if let Some(ref reg) = cfg.dedup.registered_exe_path {
+                    if !reg.eq_ignore_ascii_case(&cur_clean) && !Path::new(reg).exists() {
+                        let _ = crate::scheduler::apply_dedup_config(cfg.dedup);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -497,6 +641,15 @@ pub fn verify_and_stage_single_exe_swap(
     new_bytes: &[u8],
     expected_sha256: &str,
 ) -> Result<(), String> {
+    verify_and_stage_single_exe_swap_to(target_exe, target_exe, new_bytes, expected_sha256).map(|_| ())
+}
+
+pub fn verify_and_stage_single_exe_swap_to(
+    current_exe: &Path,
+    final_target_exe: &Path,
+    new_bytes: &[u8],
+    expected_sha256: &str,
+) -> Result<PathBuf, String> {
     if new_bytes.len() < 512 * 1024 || &new_bytes[..2] != b"MZ" {
         return Err("下载的更新包不是有效的 Windows 可执行程序（PE 签名头无效），已自动拦截".into());
     }
@@ -511,28 +664,32 @@ pub fn verify_and_stage_single_exe_swap(
         }
     }
 
-    let tmp_path = PathBuf::from(format!("{}.new.tmp", target_exe.display()));
-    let old_path = PathBuf::from(format!("{}.old", target_exe.display()));
+    let tmp_path = PathBuf::from(format!("{}.new.tmp", final_target_exe.display()));
+    let old_path = PathBuf::from(format!("{}.old", current_exe.display()));
 
     fs::write(&tmp_path, new_bytes).map_err(|e| format!("写入新版本临时程序失败（请检查目录写权限）: {e}"))?;
     let _ = fs::remove_file(&old_path);
 
     // Windows NTFS 允许对正在运行的自身 .exe 执行同卷重命名为 .exe.old，随后将校验通过的新版原子就位！
-    if target_exe.exists() {
-        fs::rename(target_exe, &old_path).map_err(|e| {
+    if current_exe.exists() {
+        fs::rename(current_exe, &old_path).map_err(|e| {
             let _ = fs::remove_file(&tmp_path);
             format!("重命名旧版程序失败（如安装在受保护目录请右键以管理员运行后再升级）: {e}")
         })?;
     }
 
-    if let Err(e) = fs::rename(&tmp_path, target_exe) {
+    if final_target_exe != current_exe && final_target_exe.exists() {
+        let _ = fs::remove_file(final_target_exe);
+    }
+
+    if let Err(e) = fs::rename(&tmp_path, final_target_exe) {
         // 严格事务回滚：绝不让用户原有的 OfficeClean.exe 丢失！
-        let _ = fs::rename(&old_path, target_exe);
+        let _ = fs::rename(&old_path, current_exe);
         let _ = fs::remove_file(&tmp_path);
         return Err(format!("替换新版本可执行文件失败，已自动无损回滚原程序: {e}"));
     }
 
-    Ok(())
+    Ok(final_target_exe.to_path_buf())
 }
 
 pub fn perform_online_update() -> Result<UpdateApplyResult, String> {
@@ -589,32 +746,54 @@ pub fn perform_online_update() -> Result<UpdateApplyResult, String> {
 
         #[cfg(target_os = "windows")]
         {
-            let script = format!(
-                "ping 127.0.0.1 -n 2 >nul & \"{}\" /S & ping 127.0.0.1 -n 4 >nul & start \"\" \"{}\"",
-                setup_tmp.display(),
-                clean_exe_str
-            );
-            let _ = std::process::Command::new("cmd.exe")
-                .args(["/C", &script])
+            // 通过环境变量传递路径而非 cmd.exe /C 引号拼接，彻底杜绝 MSVCRT `\"` 转义导致 `start` 误解析为 `\\` 网络路径弹窗！
+            let old_pid_str = std::process::id().to_string();
+            let ps_launched = std::process::Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    "Wait-Process -Id ([int]$env:OC_OLD_PID) -Timeout 8 -ErrorAction SilentlyContinue; Start-Process -FilePath $env:OC_SETUP -ArgumentList '/S' -Wait; Start-Process -FilePath $env:OC_EXE",
+                ])
+                .env("OC_OLD_PID", &old_pid_str)
+                .env("OC_SETUP", &setup_tmp)
+                .env("OC_EXE", &clean_exe_str)
                 .creation_flags(0x0800_0000)
-                .spawn();
+                .spawn()
+                .is_ok();
+            if !ps_launched {
+                let _ = std::process::Command::new(&setup_tmp).arg("/S").spawn();
+            }
         }
     } else {
-        // 单文件版 / 绿色便携版：事务级原地热替换（100% 保留原有白名单、计划任务与 180 天有效期锚点）
-        verify_and_stage_single_exe_swap(&current_exe, &bin_bytes, &info.expected_sha256)?;
+        // 单文件版 / 绿色便携版：事务级原地热替换 + 直接原生 CreateProcessW 拉起新版（零 cmd.exe / 零引号转义 Bug / 兼容任意本地与局域网路径）
+        let desired_exe = compute_upgraded_exe_path(&current_exe, &info.latest_version);
+        let final_exe = verify_and_stage_single_exe_swap_to(
+            &current_exe,
+            &desired_exe,
+            &bin_bytes,
+            &info.expected_sha256,
+        )?;
 
         #[cfg(target_os = "windows")]
         {
-            let script = format!("ping 127.0.0.1 -n 2 >nul & start \"\" \"{clean_exe_str}\"");
-            let _ = std::process::Command::new("cmd.exe")
-                .args(["/C", &script])
-                .creation_flags(0x0800_0000)
-                .spawn();
+            let launch_path = PathBuf::from(crate::system::clean_win_path(&final_exe.to_string_lossy()));
+            let old_pid_str = std::process::id().to_string();
+            let mut cmd = std::process::Command::new(&launch_path);
+            cmd.args(["--relaunch-after-update", &old_pid_str]);
+            if let Some(parent) = launch_path.parent().filter(|p| p.exists()) {
+                cmd.current_dir(parent);
+            }
+            cmd.spawn().map_err(|e| {
+                format!("新版本已成功替换至「{}」，但自动重启拉起失败（请直接双击打开该程序）: {e}", launch_path.display())
+            })?;
         }
     }
 
     std::thread::spawn(|| {
-        std::thread::sleep(std::time::Duration::from_millis(450));
+        std::thread::sleep(std::time::Duration::from_millis(350));
         std::process::exit(0);
     });
 
@@ -704,6 +883,30 @@ mod tests {
         assert!(sim_dir.join("OfficeClean.exe.old").exists());
         cleanup_update_remnants_for(&target_exe);
         assert!(!sim_dir.join("OfficeClean.exe.old").exists());
+
+        // 4b) 验证带旧版本号的单文件名（如用户截图中的 OfficeClean_v1.0.0-beta.3_SingleFile_x64.exe）升级后自动同步为新版本号文件名并清除旧版 .old！
+        assert_eq!(
+            compute_upgraded_exe_path(
+                Path::new(r"D:\Tools\OfficeClean_v1.0.0-beta.3_SingleFile_x64.exe"),
+                "1.0.0-beta.5"
+            ),
+            PathBuf::from(r"D:\Tools\OfficeClean_v1.0.0-beta.5_SingleFile_x64.exe")
+        );
+        assert_eq!(
+            compute_upgraded_exe_path(Path::new(r"D:\Tools\OfficeClean.exe"), "1.0.0-beta.5"),
+            PathBuf::from(r"D:\Tools\OfficeClean.exe")
+        );
+        let ver_old_exe = sim_dir.join("OfficeClean_v1.0.0-beta.3_SingleFile_x64.exe");
+        fs::write(&ver_old_exe, &old_exe_body).unwrap();
+        let ver_desired = compute_upgraded_exe_path(&ver_old_exe, "1.0.0-beta.5");
+        let ver_final = verify_and_stage_single_exe_swap_to(&ver_old_exe, &ver_desired, &new_pe, &valid_sha).unwrap();
+        assert_eq!(ver_final, sim_dir.join("OfficeClean_v1.0.0-beta.5_SingleFile_x64.exe"));
+        assert!(ver_final.exists());
+        assert!(!ver_old_exe.exists());
+        assert!(sim_dir.join("OfficeClean_v1.0.0-beta.3_SingleFile_x64.exe.old").exists());
+        cleanup_update_remnants_for(&ver_final);
+        assert!(!sim_dir.join("OfficeClean_v1.0.0-beta.3_SingleFile_x64.exe.old").exists());
+
         let _ = fs::remove_dir_all(&sim_dir);
 
         // 5) Windows 64位实机实时连接 GitHub Releases API 验证 WinINet HTTPS TLS 解析正常

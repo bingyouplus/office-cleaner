@@ -70,8 +70,37 @@ Write-Host "  ✓ OfficeClean.exe GUI 主进程稳定存活运行中 (PID=$($gui
 
 Stop-Process -Id $gui.Id -Force
 Start-Sleep -Milliseconds 500
+
+Write-Host "==> [实机冒烟 5/5] 模拟带空格与中文目录在线热升级重启 (--relaunch-after-update) 与 .exe.old 自动清理..." -ForegroundColor Cyan
+$UpdSimDir = Join-Path $env:TEMP "OfficeClean 热升级实机仿真 (测试目录)"
+if (Test-Path $UpdSimDir) { Remove-Item -Recurse -Force $UpdSimDir }
+New-Item -ItemType Directory -Path $UpdSimDir -Force | Out-Null
+
+$SimOldFile = Join-Path $UpdSimDir "OfficeClean_v1.0.0-beta.3_SingleFile_x64.exe.old"
+$SimNewExe  = Join-Path $UpdSimDir "OfficeClean_v1.0.0-beta.5_SingleFile_x64.exe"
+Set-Content -Path $SimOldFile -Value "OLD_BINARY_REMNANT" -Encoding Ascii
+Copy-Item -Path $ExePath -Destination $SimNewExe -Force
+
+# 启动一个约 1.5 秒后退出的模拟旧版进程，同时立即按新版原生方式拉起 --relaunch-after-update <OldPid>
+$dummyOld = Start-Process -FilePath "ping.exe" -ArgumentList "127.0.0.1 -n 3" -WindowStyle Hidden -PassThru
+$relaunchGui = Start-Process -FilePath $SimNewExe -ArgumentList "--relaunch-after-update $($dummyOld.Id)" -WorkingDirectory $UpdSimDir -PassThru
+Start-Sleep -Seconds 6
+
+if ($relaunchGui.HasExited) {
+    throw "热升级重启进程 (--relaunch-after-update) 异常退出！ExitCode=$($relaunchGui.ExitCode)"
+}
+if (Test-Path $SimOldFile) {
+    Stop-Process -Id $relaunchGui.Id -Force -ErrorAction SilentlyContinue
+    throw "热升级重启后未能自动清除同目录下的历史旧文件 OfficeClean_v1.0.0-beta.3_SingleFile_x64.exe.old！"
+}
+Write-Host "  ✓ 热升级同步等待旧进程退出、零弹窗拉起 GUI 及自动清除旧版 .exe.old 实机验证 100% 通过！" -ForegroundColor Green
+
+Stop-Process -Id $relaunchGui.Id -Force
+Start-Sleep -Milliseconds 500
+Remove-Item -Recurse -Force $UpdSimDir -ErrorAction SilentlyContinue
+
 # 清理便携测试目录在构建期间留下的临时运行数据，确保上传到 Release 的便携版目录 100% 纯净！
 if (Test-Path $DataDir) {
     Remove-Item -Recurse -Force $DataDir
 }
-Write-Host "==> 正式版 OfficeClean.exe 三大运行模式实机验证 100% 通过，且已重置纯净分发目录！" -ForegroundColor Green
+Write-Host "==> 正式版 OfficeClean.exe 五大运行模式实机验证 100% 通过，且已重置纯净分发目录！" -ForegroundColor Green
