@@ -2500,19 +2500,49 @@ mod tests {
         assert_eq!(prev.total_matched, 2);
         assert_eq!(prev.changed_count, 2);
         assert_eq!(prev.conflict_count, 0);
-        assert_eq!(prev.rows[0].new_name, "001_S_施工图_道路平纵_终版.dwg");
-        assert_eq!(prev.rows[1].new_name, "002_S_施工图_桥梁横断面_终版.dwg");
+        // Unicode 码位顺序：'桥'(U+6865) < '道'(U+9053)
+        assert_eq!(prev.rows[0].new_name, "001_S_施工图_桥梁横断面_终版.dwg");
+        assert_eq!(prev.rows[1].new_name, "002_S_施工图_道路平纵_终版.dwg");
 
         let exec_res = execute_batch_rename(&req).unwrap();
         assert_eq!(exec_res.renamed_count, 2);
-        assert!(ren_dir.join("001_S_施工图_道路平纵_终版.dwg").exists());
-        assert!(ren_dir.join("002_S_施工图_桥梁横断面_终版.dwg").exists());
+        assert!(ren_dir.join("001_S_施工图_桥梁横断面_终版.dwg").exists());
+        assert!(ren_dir.join("002_S_施工图_道路平纵_终版.dwg").exists());
 
         // 一键撤销必须 100% 还原为改名前的文件名！
         let undo_res = undo_last_batch_rename().unwrap();
         assert_eq!(undo_res.renamed_count, 2);
         assert!(ren_dir.join("初设版_道路平纵(1).dwg").exists());
         assert!(ren_dir.join("初设版_桥梁横断面 - 副本.dwg").exists());
+
+        // 2b) 顺移覆盖防碰撞验证：002(1).dwg -> 002.dwg 且 002.dwg -> 003.dwg 两阶段暂存绝不互相覆盖，且撤销同样零损还原！
+        let shift_dir = tmp.join("shift_proj");
+        fs::create_dir_all(&shift_dir).unwrap();
+        fs::write(shift_dir.join("002(1).dwg"), b"FIRST_DRAWING").unwrap();
+        fs::write(shift_dir.join("002.dwg"), b"SECOND_DRAWING").unwrap();
+        let shift_init = BatchRenameRequest {
+            folder_path: shift_dir.to_string_lossy().into_owned(),
+            include_subdirs: false,
+            ext_filter: "cad".into(),
+            find_text: "002".into(),
+            replace_text: "".into(),
+            strip_copy_suffix: true,
+            prefix: "".into(),
+            suffix: "".into(),
+            number_mode: "prefix".into(),
+            number_start: 2,
+            number_pad: 3,
+            number_sep: "".into(),
+        };
+        let shift_prev = preview_batch_rename(&shift_init).unwrap();
+        assert_eq!(shift_prev.conflict_count, 0);
+        execute_batch_rename(&shift_init).unwrap();
+        assert_eq!(fs::read(shift_dir.join("002.dwg")).unwrap(), b"FIRST_DRAWING");
+        assert_eq!(fs::read(shift_dir.join("003.dwg")).unwrap(), b"SECOND_DRAWING");
+        let undo_shift = undo_last_batch_rename().unwrap();
+        assert_eq!(undo_shift.renamed_count, 2);
+        assert_eq!(fs::read(shift_dir.join("002(1).dwg")).unwrap(), b"FIRST_DRAWING");
+        assert_eq!(fs::read(shift_dir.join("002.dwg")).unwrap(), b"SECOND_DRAWING");
 
         // 3) 导出 Excel UTF-8 BOM 交付目录台账 (.csv) 并验证公式注入防御
         let csv_out = tmp.join("交付台账.csv");
