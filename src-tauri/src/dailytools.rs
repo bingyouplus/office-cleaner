@@ -355,7 +355,7 @@ pub(crate) fn scan_unsaved_rescues_in_roots(
             let hdr = read_magic_header(p);
             let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "未保存文档".into());
 
-            let resolved: Option<(&str, &str)> = match (app_hint, ext.as_str()) {
+            let resolved: Option<(&str, &str)> = match (*app_hint, ext.as_str()) {
                 (_, "asd") | (_, "wbk") => Some((
                     "Word 自动恢复未保存快照 (.asd)",
                     if is_ole2_doc_magic(&hdr) { "doc" } else { "docx" },
@@ -364,7 +364,7 @@ pub(crate) fn scan_unsaved_rescues_in_roots(
                     "Excel 自动恢复未保存表格 (.xar)",
                     if is_ole2_doc_magic(&hdr) { "xls" } else { "xlsx" },
                 )),
-                (_, "xlsb") if *app_hint == "excel" => Some(("Excel 二进制自动恢复快照 (.xlsb)", "xlsb")),
+                ("excel", "xlsb") => Some(("Excel 二进制自动恢复快照 (.xlsb)", "xlsb")),
                 (_, "pcb") => Some(("PowerPoint 自动恢复演示文稿 (.pcb)", "pptx")),
                 ("unsaved", _) if is_zip_ooxml_magic(&hdr) || is_ole2_doc_magic(&hdr) => {
                     let guess = if fname.to_ascii_lowercase().contains("xls") {
@@ -2234,15 +2234,11 @@ pub fn get_gpu_bindings() -> GpuBindingOverview {
 
     #[cfg(target_os = "windows")]
     {
-        for (val_name, val_data) in win_reg::enum_values(HiveKind::Hkcu, DIRECTX_GPU_PREF_SUBKEY) {
+        for (val_name, raw_str) in win_reg::enum_string_values(HiveKind::Hkcu, DIRECTX_GPU_PREF_SUBKEY) {
             let clean_p = clean_win_path(&val_name);
             if !clean_p.to_ascii_lowercase().ends_with(".exe") {
                 continue;
             }
-            let raw_str = match val_data {
-                SavedRegVal::Sz(s) | SavedRegVal::ExpandSz(s) => s,
-                _ => continue,
-            };
             let is_high = parse_is_high_perf_gpu_val(&raw_str);
             let key = clean_p.to_ascii_lowercase();
             if let Some(item) = map.get_mut(&key) {
@@ -2297,7 +2293,7 @@ pub fn set_app_high_perf_gpu(exe_path: &str, enable_high_perf: bool) -> Result<G
     #[cfg(target_os = "windows")]
     {
         let existing = match win_reg::query_value(HiveKind::Hkcu, DIRECTX_GPU_PREF_SUBKEY, &clean_p) {
-            SavedRegVal::Sz(s) | SavedRegVal::ExpandSz(s) => s,
+            SavedRegVal::Sz(s) => s,
             _ => String::new(),
         };
         match merge_high_perf_gpu_val(&existing, enable_high_perf) {
