@@ -1,3 +1,4 @@
+pub mod dailytools;
 pub mod dedup;
 pub mod deepcare;
 pub mod engine;
@@ -435,6 +436,115 @@ async fn open_default_apps_panel(ext: String) -> Result<(), String> {
     bg(move || worksuite::open_system_default_apps_panel(&ext)).await?
 }
 
+#[tauri::command]
+fn open_file_default(path: String) -> Result<(), String> {
+    require_auth()?;
+    dailytools::open_file_with_default_app(&path)
+}
+#[tauri::command]
+async fn scan_unsaved_rescues(max_age_days: u32) -> Result<Vec<RescueCandidateItem>, String> {
+    bg(move || dailytools::scan_unsaved_rescues(max_age_days)).await
+}
+#[tauri::command]
+async fn restore_rescue_file(source_path: String, restore_ext: String) -> Result<RescueRestoreResult, String> {
+    bg(move || dailytools::restore_rescue_file(&source_path, &restore_ext)).await?
+}
+#[tauri::command]
+async fn preview_batch_rename(request: BatchRenameRequest) -> Result<BatchRenamePreview, String> {
+    bg(move || dailytools::preview_batch_rename(&request)).await?
+}
+#[tauri::command]
+async fn execute_batch_rename(request: BatchRenameRequest) -> Result<BatchRenameResult, String> {
+    bg(move || dailytools::execute_batch_rename(&request)).await?
+}
+#[tauri::command]
+async fn undo_last_batch_rename() -> Result<BatchRenameResult, String> {
+    bg(dailytools::undo_last_batch_rename).await?
+}
+#[tauri::command]
+async fn export_folder_manifest_csv(folder_path: String, include_subdirs: bool) -> Result<ManifestExportResult, String> {
+    bg(move || dailytools::export_folder_manifest_csv(&folder_path, include_subdirs)).await?
+}
+#[tauri::command]
+fn get_sync_pairs() -> Result<Vec<SyncPair>, String> {
+    require_auth()?;
+    Ok(dailytools::get_sync_pairs())
+}
+#[tauri::command]
+async fn save_sync_pair(pair: SyncPair) -> Result<Vec<SyncPair>, String> {
+    bg(move || dailytools::save_sync_pair(pair)).await?
+}
+#[tauri::command]
+async fn remove_sync_pair(id: String) -> Result<Vec<SyncPair>, String> {
+    bg(move || dailytools::remove_sync_pair(&id)).await?
+}
+#[tauri::command]
+async fn preview_incremental_sync(
+    source_dir: String,
+    target_dir: String,
+    skip_temp_locks: bool,
+) -> Result<SyncPreviewReport, String> {
+    bg(move || dailytools::preview_incremental_sync(&source_dir, &target_dir, skip_temp_locks)).await?
+}
+#[tauri::command]
+async fn execute_incremental_sync(
+    pair_id: Option<String>,
+    source_dir: String,
+    target_dir: String,
+    skip_temp_locks: bool,
+) -> Result<SyncExecuteResult, String> {
+    bg(move || dailytools::execute_incremental_sync(pair_id.as_deref(), &source_dir, &target_dir, skip_temp_locks)).await?
+}
+#[tauri::command]
+async fn get_default_search_roots() -> Result<Vec<String>, String> {
+    bg(dailytools::get_default_search_roots).await
+}
+#[tauri::command]
+async fn fast_search_files(request: FastSearchRequest) -> Result<FastSearchReport, String> {
+    bg(move || dailytools::fast_search_files(&request)).await?
+}
+#[tauri::command]
+async fn run_network_diagnostics(nas_host: String) -> Result<NetDiagReport, String> {
+    bg(move || dailytools::run_network_diagnostics(&nas_host)).await
+}
+#[tauri::command]
+async fn get_ip_switch_overview() -> Result<IpSwitchOverview, String> {
+    bg(dailytools::get_ip_switch_overview).await
+}
+#[tauri::command]
+async fn save_ip_profile(profile: IpSwitchProfile) -> Result<IpSwitchOverview, String> {
+    bg(move || dailytools::save_ip_profile(profile)).await?
+}
+#[tauri::command]
+async fn delete_ip_profile(id: String) -> Result<IpSwitchOverview, String> {
+    bg(move || dailytools::delete_ip_profile(&id)).await?
+}
+#[tauri::command]
+async fn apply_ip_profile(profile_id: String) -> Result<IpSwitchOverview, String> {
+    bg(move || dailytools::apply_ip_profile(&profile_id)).await?
+}
+#[tauri::command]
+async fn get_gpu_bindings() -> Result<GpuBindingOverview, String> {
+    bg(dailytools::get_gpu_bindings).await
+}
+#[tauri::command]
+async fn set_app_high_perf_gpu(exe_path: String, enable_high_perf: bool) -> Result<GpuBindingOverview, String> {
+    bg(move || dailytools::set_app_high_perf_gpu(&exe_path, enable_high_perf)).await?
+}
+#[tauri::command]
+async fn apply_all_recommended_gpu() -> Result<GpuBindingOverview, String> {
+    bg(dailytools::apply_all_recommended_gpu).await?
+}
+#[tauri::command]
+async fn get_workstation_asset_card() -> Result<WorkstationAssetCard, String> {
+    bg(dailytools::get_workstation_asset_card).await
+}
+
+pub fn run_silent_netprofile_apply(payload_path: &str) {
+    if !system::check_org_permission() { return; }
+    dailytools::run_headless_netprofile_apply(payload_path);
+}
+
 pub fn run_silent_standby_trim() {
     if !system::check_org_permission() { return; }
     powertools::run_headless_standby_trim();
@@ -496,6 +606,15 @@ pub fn run() {
             get_hosts_shield_status, set_hosts_ad_shield,
             get_dpi_fixes, set_exe_dpi_fix,
             diagnose_file_associations, repair_file_association, open_default_apps_panel,
+            open_file_default, scan_unsaved_rescues, restore_rescue_file,
+            preview_batch_rename, execute_batch_rename, undo_last_batch_rename,
+            export_folder_manifest_csv, get_sync_pairs, save_sync_pair, remove_sync_pair,
+            preview_incremental_sync, execute_incremental_sync,
+            get_default_search_roots, fast_search_files,
+            run_network_diagnostics, get_ip_switch_overview, save_ip_profile,
+            delete_ip_profile, apply_ip_profile,
+            get_gpu_bindings, set_app_high_perf_gpu, apply_all_recommended_gpu,
+            get_workstation_asset_card,
         ])
         .run(tauri::generate_context!())
         .expect("启动 OfficeClean 失败");

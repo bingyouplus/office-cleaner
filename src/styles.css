@@ -88,6 +88,7 @@ html, body, #root {
 
 .badge { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 99px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
 .b-safe { background: #dcfce7; color: #15803d; }
+.b-info { background: #dbeafe; color: #1d4ed8; }
 .b-warn { background: #fef3c7; color: #b45309; }
 .b-deep { background: #fee2e2; color: #b91c1c; }
 .b-gray { background: #f1f5f9; color: #475569; }

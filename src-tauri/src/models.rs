@@ -751,6 +751,267 @@ pub struct FileAssocItem {
     pub candidates: Vec<AssocCandidateApp>,
 }
 
+// ============================================================================
+// 日常办公提效六大模块数据结构 (v1.0.0-beta.6)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RescueCandidateItem {
+    pub id: String,
+    pub app_kind: String, // "cad" | "wps" | "office"
+    pub app_label: String,
+    pub source_path: String,
+    pub display_name: String,
+    pub restore_ext: String,
+    pub size_bytes: u64,
+    pub modified_ts: i64,
+    pub age_label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RescueRestoreResult {
+    pub restored_path: String,
+    pub size_bytes: u64,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BatchRenameRequest {
+    pub folder_path: String,
+    pub include_subdirs: bool,
+    pub ext_filter: String, // "all" | "cad" | "pdf_doc" | "office" | "image" | custom
+    pub find_text: String,
+    pub replace_text: String,
+    pub strip_copy_suffix: bool,
+    pub prefix: String,
+    pub suffix: String,
+    pub number_mode: String, // "none" | "prefix" | "suffix"
+    pub number_start: u32,
+    pub number_pad: u8,
+    pub number_sep: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenamePreviewRow {
+    pub old_path: String,
+    pub old_name: String,
+    pub new_path: String,
+    pub new_name: String,
+    pub rel_dir: String,
+    pub changed: bool,
+    pub conflict: bool,
+    pub conflict_reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchRenamePreview {
+    pub folder_path: String,
+    pub total_matched: usize,
+    pub changed_count: usize,
+    pub conflict_count: usize,
+    pub can_undo: bool,
+    pub last_undo_summary: Option<String>,
+    pub rows: Vec<RenamePreviewRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchRenameResult {
+    pub renamed_count: usize,
+    pub can_undo: bool,
+    pub last_undo_summary: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestExportResult {
+    pub csv_path: String,
+    pub row_count: usize,
+    pub total_bytes: u64,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPair {
+    pub id: String,
+    pub name: String,
+    pub source_dir: String,
+    pub target_dir: String,
+    #[serde(default = "default_true")]
+    pub skip_temp_locks: bool,
+    #[serde(default)]
+    pub last_synced_at: Option<String>,
+}
+
+fn default_true() -> bool { true }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncDiffItem {
+    pub rel_path: String,
+    pub action: String, // "add" | "update" | "newer_on_target"
+    pub size_bytes: u64,
+    pub src_mtime: i64,
+    pub dst_mtime: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPreviewReport {
+    pub source_dir: String,
+    pub target_dir: String,
+    pub add_count: usize,
+    pub update_count: usize,
+    pub unchanged_count: usize,
+    pub skipped_newer_on_target: usize,
+    pub transfer_bytes: u64,
+    pub samples: Vec<SyncDiffItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncExecuteResult {
+    pub copied_files: usize,
+    pub copied_bytes: u64,
+    pub skipped_newer_on_target: usize,
+    pub duration_ms: u64,
+    pub synced_at: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FastSearchRequest {
+    pub roots: Vec<String>,
+    pub query: String,
+    pub category: String, // "all" | "cad" | "office" | "pdf_doc" | "image" | "video" | "archive"
+    pub max_age_days: u32,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FastSearchHit {
+    pub path: String,
+    pub name: String,
+    pub parent_dir: String,
+    pub category: String,
+    pub size_bytes: u64,
+    pub modified_ts: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FastSearchReport {
+    pub duration_ms: u64,
+    pub scanned_files: usize,
+    pub truncated: bool,
+    pub hits: Vec<FastSearchHit>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetCheckStep {
+    pub id: String,
+    pub title: String,
+    pub status: String, // "ok" | "warn" | "fail"
+    pub latency_ms: Option<u64>,
+    pub summary: String,
+    pub advice: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetAdapterInfo {
+    pub name: String,
+    pub description: String,
+    pub mac_address: String,
+    pub ipv4: String,
+    pub subnet_mask: String,
+    pub gateway: String,
+    pub dns_servers: Vec<String>,
+    pub dhcp_enabled: bool,
+    pub link_speed_label: String,
+    pub link_speed_mbps: u64,
+    pub is_wireless: bool,
+    pub is_up: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetDiagReport {
+    pub checked_at: String,
+    pub nas_host: String,
+    pub nas_cred_user: Option<String>,
+    pub overall_level: String, // "ok" | "warn" | "fail"
+    pub overall_summary: String,
+    pub adapters: Vec<NetAdapterInfo>,
+    pub steps: Vec<NetCheckStep>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IpSwitchProfile {
+    pub id: String,
+    pub name: String,
+    pub adapter_name: String,
+    pub dhcp: bool,
+    pub ip: String,
+    pub subnet_mask: String,
+    pub gateway: String,
+    pub dns1: String,
+    pub dns2: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IpSwitchOverview {
+    pub is_elevated: bool,
+    pub adapters: Vec<NetAdapterInfo>,
+    pub profiles: Vec<IpSwitchProfile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuBindingItem {
+    pub exe_path: String,
+    pub exe_name: String,
+    pub app_label: String,
+    pub high_perf_bound: bool,
+    pub exists_on_disk: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuBindingOverview {
+    pub detected_gpus: Vec<String>,
+    pub has_dual_gpu: bool,
+    pub items: Vec<GpuBindingItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkstationAssetCard {
+    pub generated_at: String,
+    pub hostname: String,
+    pub username: String,
+    pub os_version: String,
+    pub uptime_label: String,
+    pub cpu_model: String,
+    pub ram_summary: String,
+    pub gpus: Vec<String>,
+    pub network_summary: Vec<String>,
+    pub disks_summary: Vec<String>,
+    pub formatted_text: String,
+}
+
 pub fn resolve_data_dir() -> (PathBuf, bool) {
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
         if dir.join("portable.flag").exists() {

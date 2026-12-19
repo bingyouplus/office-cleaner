@@ -6,18 +6,24 @@ import {
 import {
   api, bindAuthGuard, CATEGORIES, DEDUP_FILE_TYPES, fmtBytes, fmtDate, fmtDateTime,
   resolveDedupGroupType, RISKS, TRIGGER_LABELS, WEEKDAYS,
-  type AppConfig, type AppRemnantItem, type AwakeGuardStatus, type ChatStorageOverview, type CleanReport, type CleanRule,
+  type AppConfig, type AppRemnantItem, type AwakeGuardStatus, type BatchRenamePreview, type BatchRenameRequest,
+  type ChatStorageOverview, type CleanReport, type CleanRule,
   type CompactAppItem, type ContextMenuOverview, type DedupConfig, type DedupDirCheck, type DedupOverview,
   type DedupProgress, type DedupReport, type DedupTypeKey,
-  type DiskSpaceInfo, type DpiFixItem, type FileAssocItem, type FileLockReport, type FontFixOverview, type HeavyFolderItem,
-  type HostsShieldStatus, type InstallerInspectReport, type LanPrintShareStatus, type LargeFileEntry,
-  type OfficeStorageAdvisorItem, type OptimizerOverview, type OrphanAppDataItem, type RogueShieldOverview, type RuleCategory,
-  type RuleScanResult, type ScanSummary, type ScheduleConfig, type ScheduleStatus, type StartupAdvice, type SystemGiantsOverview,
+  type DiskSpaceInfo, type DpiFixItem, type FastSearchReport, type FileAssocItem, type FileLockReport,
+  type FontFixOverview, type GpuBindingOverview, type HeavyFolderItem,
+  type HostsShieldStatus, type InstallerInspectReport, type IpSwitchOverview, type IpSwitchProfile,
+  type LanPrintShareStatus, type LargeFileEntry, type NetDiagReport,
+  type OfficeStorageAdvisorItem, type OptimizerOverview, type OrphanAppDataItem, type RescueCandidateItem,
+  type RogueShieldOverview, type RuleCategory,
+  type RuleScanResult, type ScanSummary, type ScheduleConfig, type ScheduleStatus, type StartupAdvice,
+  type SyncPair, type SyncPreviewReport, type SystemGiantsOverview,
   type UpdateCheckInfo, type UsbDriveInfo, type UsbRescueReport, type UserFoldersOverview, type WinUpdateGuardStatus,
-  type WorkstationHealthOverview, type WpsRelocationOverview,
+  type WorkstationAssetCard, type WorkstationHealthOverview, type WpsRelocationOverview,
 } from "./core";
 
-type Tab = "clean" | "schedule" | "advisor" | "dedup" | "boost" | "toolkit" | "deepcare" | "history";
+type Tab = "clean" | "schedule" | "advisor" | "dedup" | "daily" | "boost" | "toolkit" | "deepcare" | "history";
+type DailySubTab = "rescue" | "rename" | "sync" | "search" | "net" | "gpu_card";
 type ToolSubTab = "lock" | "rogue" | "usb_assoc" | "chat_remnant" | "folders" | "menu_aid";
 type DeepSubTab = "giant" | "compact" | "font" | "health";
 
@@ -143,6 +149,104 @@ export const App: React.FC = () => {
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckInfo | null>(null);
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<{ prof?: boolean; wps?: boolean; dedup?: boolean; update?: boolean }>({});
+
+  const [dailySub, setDailySub] = useState<DailySubTab>("rescue");
+  const [dailyMsg, setDailyMsg] = useState<string | null>(null);
+  const [rescueDays, setRescueDays] = useState<number>(7);
+  const [rescueFilter, setRescueFilter] = useState<"all" | "cad" | "wps" | "office">("all");
+  const [rescueList, setRescueList] = useState<RescueCandidateItem[] | null>(null);
+
+  const [renReq, setRenReq] = useState<BatchRenameRequest>({
+    folderPath: "", includeSubdirs: false, extFilter: "all",
+    findText: "", replaceText: "", stripCopySuffix: true,
+    prefix: "", suffix: "", numberMode: "none", numberStart: 1, numberPad: 3, numberSep: "_",
+  });
+  const [renPreview, setRenPreview] = useState<BatchRenamePreview | null>(null);
+
+  const [syncPairs, setSyncPairs] = useState<SyncPair[]>([]);
+  const [syncName, setSyncName] = useState("");
+  const [syncSrc, setSyncSrc] = useState("");
+  const [syncDst, setSyncDst] = useState("");
+  const [syncSkipTemp, setSyncSkipTemp] = useState(true);
+  const [syncActiveId, setSyncActiveId] = useState<string | null>(null);
+  const [syncPreview, setSyncPreview] = useState<SyncPreviewReport | null>(null);
+
+  const [searchRoots, setSearchRoots] = useState<string[]>([]);
+  const [searchRootInput, setSearchRootInput] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchCat, setSearchCat] = useState("all");
+  const [searchAge, setSearchAge] = useState<number>(0);
+  const [searchReport, setSearchReport] = useState<FastSearchReport | null>(null);
+
+  const [nasDiagHost, setNasDiagHost] = useState("192.168.76.252");
+  const [netDiag, setNetDiag] = useState<NetDiagReport | null>(null);
+  const [ipSwitch, setIpSwitch] = useState<IpSwitchOverview | null>(null);
+  const [ipDraft, setIpDraft] = useState<IpSwitchProfile>({
+    id: "", name: "", adapterName: "", dhcp: false,
+    ip: "", subnetMask: "255.255.255.0", gateway: "", dns1: "223.5.5.5", dns2: "114.114.114.114",
+  });
+
+  const [gpuInfo, setGpuInfo] = useState<GpuBindingOverview | null>(null);
+  const [assetCard, setAssetCard] = useState<WorkstationAssetCard | null>(null);
+
+  const copyToClipboard = async (txt: string, okMsg: string) => {
+    try {
+      await navigator.clipboard.writeText(txt);
+      setDailyMsg(okMsg);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = txt;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      setDailyMsg(okMsg);
+    }
+  };
+
+  const loadDailySub = async (sub: DailySubTab) => {
+    if (sub === "rescue") {
+      if (!rescueList) setRescueList(await api.scanUnsavedRescues(rescueDays));
+    } else if (sub === "sync") {
+      const ps = await api.getSyncPairs();
+      setSyncPairs(ps);
+      if (!syncSrc && ps[0]) {
+        setSyncActiveId(ps[0].id);
+        setSyncName(ps[0].name);
+        setSyncSrc(ps[0].sourceDir);
+        setSyncDst(ps[0].targetDir);
+        setSyncSkipTemp(ps[0].skipTempLocks);
+      }
+    } else if (sub === "search") {
+      if (!searchRoots.length) setSearchRoots(await api.getDefaultSearchRoots());
+    } else if (sub === "net") {
+      const [ov, diag] = await Promise.all([
+        api.getIpSwitchOverview(),
+        netDiag ? Promise.resolve(netDiag) : api.runNetworkDiagnostics(nasDiagHost),
+      ]);
+      setIpSwitch(ov);
+      setNetDiag(diag);
+      if (!ipDraft.adapterName && ov.adapters[0]) {
+        const a0 = ov.adapters[0];
+        setIpDraft((p) => ({
+          ...p,
+          adapterName: a0.name,
+          ip: p.ip || a0.ipv4,
+          subnetMask: a0.subnetMask || "255.255.255.0",
+          gateway: p.gateway || a0.gateway,
+          dns1: a0.dnsServers[0] || "223.5.5.5",
+          dns2: a0.dnsServers[1] || "114.114.114.114",
+        }));
+      }
+    } else if (sub === "gpu_card") {
+      const [g, c] = await Promise.all([
+        gpuInfo ? Promise.resolve(gpuInfo) : api.getGpuBindings(),
+        assetCard ? Promise.resolve(assetCard) : api.getWorkstationAssetCard(),
+      ]);
+      setGpuInfo(g);
+      setAssetCard(c);
+    }
+  };
 
   const [advisors, setAdvisors] = useState<OfficeStorageAdvisorItem[]>([]);
   const [largeFiles, setLargeFiles] = useState<LargeFileEntry[]>([]);
@@ -422,6 +526,7 @@ export const App: React.FC = () => {
             ["schedule", CalendarClock, "定期自动清理"],
             ["advisor", ArrowRightLeft, "资料与WPS搬家"],
             ["dedup", Files, "闲时文件查重"],
+            ["daily", Sparkles, "日常办公提效"],
             ["boost", Zap, "开机与性能优化"],
             ["toolkit", Wrench, "办公急救与深清"],
             ["deepcare", Activity, "深度瘦身与体检"],
@@ -445,6 +550,7 @@ export const App: React.FC = () => {
                   if (!assocList) void api.diagnoseFileAssociations().then(setAssocList).catch(() => {});
                 }
                 if (k === "deepcare") void runAct("deepInit", "加载深度体检信息失败", () => loadDeepSub(deepSub));
+                if (k === "daily") void runAct("dailyInit", "加载日常工具信息失败", () => loadDailySub(dailySub));
               }}>
                 <Icon size={16} /><span className="nav-lbl">{label}</span>
                 {k === "advisor" && (profInfo?.anyOnC || wpsInfo?.shouldAlert) && <span className="badge b-warn" style={{ marginLeft: "auto" }}>待搬迁</span>}
@@ -3536,14 +3642,26 @@ export const App: React.FC = () => {
                 </section>
 
                 <section className="card col">
-                  <div>
-                    <div className="row">
-                      <b style={{ fontSize: 15.5 }}>最近 14 天办公/制图软件闪退与系统崩溃原因白话溯源</b>
-                      <span className="badge b-gray">只读诊断 · 辅助定位顽固故障</span>
+                  <div className="row-sb">
+                    <div>
+                      <div className="row">
+                        <b style={{ fontSize: 15.5 }}>最近 14 天办公/制图软件闪退与系统崩溃原因白话溯源</b>
+                        <span className="badge b-gray">只读诊断 · 辅助定位顽固故障</span>
+                      </div>
+                      <div className="sub" style={{ marginTop: 4 }}>
+                        <b>问题说明：</b>当 CAD、WPS 或系统偶尔闪退时，普通用户看不懂系统底层日志。此处自动读取本机 Windows 错误报告库（WER）与蓝屏记录，将故障模块直接翻译为白话原因（如显卡硬件加速冲突、插件损坏或共享盘掉线阻塞）。
+                      </div>
                     </div>
-                    <div className="sub" style={{ marginTop: 4 }}>
-                      <b>问题说明：</b>当 CAD、WPS 或系统偶尔闪退时，普通用户看不懂系统底层日志。此处自动读取本机 Windows 错误报告库（WER）与蓝屏记录，将故障模块直接翻译为白话原因（如显卡硬件加速冲突、插件损坏或共享盘掉线阻塞）。
-                    </div>
+                    <button
+                      className="btn btn-o btn-s"
+                      onClick={() => {
+                        setTab("daily");
+                        setDailySub("gpu_card");
+                        void runAct("dailyInit", "生成报修名片失败", () => loadDailySub("gpu_card"));
+                      }}
+                    >
+                      <span>📋 查看/复制电脑报修配置名片</span>
+                    </button>
                   </div>
 
                   {!healthInfo ? (
@@ -3565,6 +3683,955 @@ export const App: React.FC = () => {
                         <div className="tip">🩺 原因诊断：{cr.diagnosis}</div>
                       </div>
                     ))
+                  )}
+                </section>
+              </>
+            )}
+          </>
+        )}
+
+        {tab === "daily" && (
+          <>
+            <div className="sub-tabs">
+              {([
+                ["rescue", "🚑 闪退未保存急救"],
+                ["rename", "🏷️ 批量改名与目录表"],
+                ["sync", "🔄 下班增量提资备份"],
+                ["search", "⚡ 毫秒级极速搜图"],
+                ["net", "🌐 网络体检与IP切换"],
+                ["gpu_card", "🎮 独显直连与报修卡"],
+              ] as const).map(([k, lbl]) => (
+                <button
+                  key={k}
+                  className={dailySub === k ? "on" : ""}
+                  onClick={() => {
+                    setDailySub(k);
+                    setDailyMsg(null);
+                    void runAct(`daily_${k}`, "加载工具模块失败", () => loadDailySub(k));
+                  }}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+
+            {dailyMsg && (
+              <div className="banner bn-ok">
+                <div className="row"><CheckCircle2 size={17} /><span>{dailyMsg}</span></div>
+                <button className="btn btn-o btn-s" onClick={() => setDailyMsg(null)}>关闭</button>
+              </div>
+            )}
+            {err && tab === "daily" && (
+              <div className="banner bn-warn">
+                <div className="row"><AlertTriangle size={16} /><span>{err}</span></div>
+                <button className="btn btn-o btn-s" onClick={() => setErr(null)}>关闭</button>
+              </div>
+            )}
+
+            {dailySub === "rescue" && (
+              <section className="card col">
+                <div className="row-sb">
+                  <div style={{ flex: 1, minWidth: 260 }}>
+                    <div className="row">
+                      <Sparkles size={17} color="#2563eb" />
+                      <b style={{ fontSize: 15.5 }}>CAD / WPS / Office「闪退与断电未保存急救援助中心」</b>
+                      <span className="badge b-safe">100% 只读提取 · 原备份毫发无损</span>
+                    </div>
+                    <div className="sub" style={{ marginTop: 3 }}>
+                      自动深度搜寻本机 CAD 自动保存快照（<code>.sv$ / .ac$ / .bak</code>，校验真实 DWG 图形头）、WPS 本地历史备份仓与 Word/Excel/PPT 自动恢复区（<code>.asd / .xar / .pcb</code>），一键无损另存为正常可打开格式到桌面！
+                    </div>
+                  </div>
+                  <div className="row">
+                    <select
+                      className="inp"
+                      value={rescueDays}
+                      onChange={(e) => {
+                        const d = Number(e.target.value);
+                        setRescueDays(d);
+                        void runAct("resScan", "扫描未保存快照失败", async () => {
+                          setRescueList(await api.scanUnsavedRescues(d));
+                        });
+                      }}
+                    >
+                      <option value={1}>最近 24 小时内</option>
+                      <option value={7}>最近 7 天内（推荐）</option>
+                      <option value={30}>最近 30 天内</option>
+                    </select>
+                    <button
+                      className="btn btn-p"
+                      disabled={busy !== ""}
+                      onClick={() => void runAct("resScan", "扫描未保存快照失败", async () => {
+                        setDailyMsg(null);
+                        setRescueList(await api.scanUnsavedRescues(rescueDays));
+                      })}
+                    >
+                      <Search size={14} className={busy === "resScan" ? "spin" : ""} />
+                      <span>{busy === "resScan" ? "正在搜寻隐藏快照..." : "重新搜寻抢救快照"}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="row">
+                  {([
+                    ["all", `全部快照 (${rescueList?.length ?? 0})`],
+                    ["cad", `CAD 图纸 (${rescueList?.filter((x) => x.appKind === "cad").length ?? 0})`],
+                    ["wps", `WPS 备份 (${rescueList?.filter((x) => x.appKind === "wps").length ?? 0})`],
+                    ["office", `Office 自动恢复 (${rescueList?.filter((x) => x.appKind === "office").length ?? 0})`],
+                  ] as const).map(([k, lbl]) => (
+                    <button
+                      key={k}
+                      className={`btn btn-s ${rescueFilter === k ? "btn-p" : "btn-o"}`}
+                      onClick={() => setRescueFilter(k)}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+
+                {!rescueList ? (
+                  <div className="xs">正在深度扫描隐藏自动保存目录…</div>
+                ) : rescueList.filter((x) => rescueFilter === "all" || x.appKind === rescueFilter).length === 0 ? (
+                  <div className="banner bn-info">
+                    <span>在所选时间范围内未发现对应的自动保存或崩溃恢复快照（若刚发生闪退，可尝试切换为「最近 30 天内」后重新搜寻）。</span>
+                  </div>
+                ) : (
+                  rescueList
+                    .filter((x) => rescueFilter === "all" || x.appKind === rescueFilter)
+                    .map((item) => (
+                      <div className="item-box row-sb" style={{ background: "#fff" }} key={item.id}>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div className="row">
+                            <b>{item.displayName}</b>
+                            <span className="badge b-info">{item.appLabel}</span>
+                            <span className="badge b-safe">{item.ageLabel} · {fmtBytes(item.sizeBytes)}</span>
+                            <span className="xs">保存时间：{fmtDateTime(item.modifiedTs)}</span>
+                          </div>
+                          <div className="mono" style={{ marginTop: 2 }}>快照源：{item.sourcePath}</div>
+                        </div>
+                        <div className="row" style={{ flexShrink: 0 }}>
+                          <button className="btn btn-o btn-s" onClick={() => api.openInExplorer(item.sourcePath)}>
+                            <FolderOpen size={13} /><span>源目录</span>
+                          </button>
+                          <button
+                            className="btn btn-ok btn-s"
+                            disabled={busy !== ""}
+                            onClick={() => void runAct(`res_${item.id}`, "急救还原失败", async () => {
+                              const res = await api.restoreRescueFile(item.sourcePath, item.restoreExt);
+                              setDailyMsg(res.message);
+                              void api.openInExplorer(res.restoredPath).catch(() => {});
+                            })}
+                          >
+                            <span>⚡ 一键还原为 .{item.restoreExt} 到桌面</span>
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                )}
+              </section>
+            )}
+
+            {dailySub === "rename" && (
+              <section className="card col">
+                <div className="row-sb">
+                  <div style={{ flex: 1, minWidth: 260 }}>
+                    <div className="row">
+                      <Files size={17} color="#2563eb" />
+                      <b style={{ fontSize: 15.5 }}>图纸与提资文件「工程级批量重命名 + 一键导出 Excel 交付目录清单」</b>
+                      <span className="badge b-safe">两阶段无冲突事务 · 支持一键原位撤销</span>
+                    </div>
+                    <div className="sub" style={{ marginTop: 3 }}>
+                      借鉴微软 <code>PowerRename</code>：支持本机与 <code>192.168.76.252</code> NAS 文件夹；先预览新旧名称对比再执行，绝不误覆盖！同时支持 1 秒导出甲方提资报审所需的 Excel 文件清单台账（<code>.csv</code>）。
+                    </div>
+                  </div>
+                  <div className="row">
+                    {renPreview?.canUndo && (
+                      <button
+                        className="btn btn-o btn-s"
+                        disabled={busy !== ""}
+                        title={renPreview.lastUndoSummary ?? "将上一次批量重命名原位撤回原文件名"}
+                        onClick={() => void runAct("renUndo", "撤销上次重命名失败", async () => {
+                          const res = await api.undoLastBatchRename();
+                          setDailyMsg(res.message);
+                          if (renReq.folderPath.trim()) setRenPreview(await api.previewBatchRename(renReq));
+                        })}
+                      >
+                        <RotateCcw size={13} /><span>一键撤销上次重命名</span>
+                      </button>
+                    )}
+                    <button
+                      className="btn btn-o btn-s"
+                      disabled={busy !== "" || !renReq.folderPath.trim()}
+                      onClick={() => void runAct("csvExp", "导出目录台账失败", async () => {
+                        const res = await api.exportFolderManifestCsv(renReq.folderPath, renReq.includeSubdirs);
+                        setDailyMsg(res.message);
+                        void api.openInExplorer(res.csvPath).catch(() => {});
+                      })}
+                    >
+                      <span>📊 导出该目录 Excel 交付清单 (.csv)</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="row">
+                  <button className="btn btn-p btn-s" style={{ padding: "7px 12px" }} onClick={async () => {
+                    try {
+                      const dirs = await api.pickFoldersDialog();
+                      if (dirs[0]) {
+                        const next = { ...renReq, folderPath: dirs[0] };
+                        setRenReq(next);
+                        await runAct("renPrev", "预览重命名失败", async () => { setRenPreview(await api.previewBatchRename(next)); });
+                      }
+                    } catch (e) { setErr(String(e)); }
+                  }}><FolderOpen size={14} /><span>选择目标文件夹…</span></button>
+                  <input
+                    className="inp"
+                    style={{ flex: 1 }}
+                    placeholder="选择或粘贴本地 / NAS 文件夹路径（如 D:\出图交付 或 \\192.168.76.252\共享目录\施工图）"
+                    value={renReq.folderPath}
+                    onChange={(e) => setRenReq({ ...renReq, folderPath: e.target.value })}
+                  />
+                  <label className="row xs" style={{ cursor: "pointer" }}>
+                    <input type="checkbox" className="chk" checked={renReq.includeSubdirs} onChange={(e) => setRenReq({ ...renReq, includeSubdirs: e.target.checked })} />
+                    <span>包含子文件夹</span>
+                  </label>
+                </div>
+
+                <div className="grid">
+                  <div className="field">
+                    <label>仅作用文件类型</label>
+                    <select className="inp" value={renReq.extFilter} onChange={(e) => setRenReq({ ...renReq, extFilter: e.target.value })}>
+                      <option value="all">全部文件</option>
+                      <option value="cad">仅 CAD/BIM 图纸 (.dwg/.dxf/.rvt)</option>
+                      <option value="pdf_doc">仅 PDF / 版式文档 (.pdf/.ofd)</option>
+                      <option value="office">仅 Office / WPS 文档</option>
+                      <option value="image">仅图片素材 (.jpg/.png/.tif)</option>
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>查找文字（例如：初设）</label>
+                    <input className="inp" placeholder="留空则不替换文字" value={renReq.findText} onChange={(e) => setRenReq({ ...renReq, findText: e.target.value })} />
+                  </div>
+                  <div className="field">
+                    <label>替换为（例如：施工图，留空即删除查找词）</label>
+                    <input className="inp" placeholder="新文字" value={renReq.replaceText} onChange={(e) => setRenReq({ ...renReq, replaceText: e.target.value })} />
+                  </div>
+                  <div className="field">
+                    <label>添加图号/项目前缀（例如：S-）</label>
+                    <input className="inp" placeholder="可选前缀" value={renReq.prefix} onChange={(e) => setRenReq({ ...renReq, prefix: e.target.value })} />
+                  </div>
+                  <div className="field">
+                    <label>添加版本/日期后缀（例如：_2026终版）</label>
+                    <input className="inp" placeholder="可选后缀" value={renReq.suffix} onChange={(e) => setRenReq({ ...renReq, suffix: e.target.value })} />
+                  </div>
+                  <div className="field">
+                    <label>自动补零顺序编号</label>
+                    <div className="row" style={{ flexWrap: "nowrap" }}>
+                      <select className="inp" style={{ flex: 1 }} value={renReq.numberMode} onChange={(e) => setRenReq({ ...renReq, numberMode: e.target.value })}>
+                        <option value="none">不加编号</option>
+                        <option value="prefix">前缀编号 (001_原名)</option>
+                        <option value="suffix">后缀编号 (原名_001)</option>
+                      </select>
+                      {renReq.numberMode !== "none" && (
+                        <input
+                          type="number"
+                          className="inp"
+                          style={{ width: 70 }}
+                          min={0}
+                          title="起始编号"
+                          value={renReq.numberStart}
+                          onChange={(e) => setRenReq({ ...renReq, numberStart: Math.max(0, Number(e.target.value) || 1) })}
+                        />
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="row-sb" style={{ marginTop: 4 }}>
+                  <label className="row sub" style={{ cursor: "pointer" }}>
+                    <input type="checkbox" className="chk" checked={renReq.stripCopySuffix} onChange={(e) => setRenReq({ ...renReq, stripCopySuffix: e.target.checked })} />
+                    <span>自动清除文件名末尾的「(1) / （2） / - 副本 / _copy」重复尾巴</span>
+                  </label>
+                  <div className="row">
+                    <button
+                      className="btn btn-o"
+                      disabled={busy !== "" || !renReq.folderPath.trim()}
+                      onClick={() => void runAct("renPrev", "生成重命名预览失败", async () => {
+                        setDailyMsg(null);
+                        setRenPreview(await api.previewBatchRename(renReq));
+                      })}
+                    >
+                      <Search size={14} /><span>生成新旧对比预览</span>
+                    </button>
+                    <button
+                      className="btn btn-ok"
+                      disabled={busy !== "" || !renPreview || renPreview.changedCount === 0 || renPreview.conflictCount > 0}
+                      onClick={() => void runAct("renExec", "执行批量重命名失败", async () => {
+                        const res = await api.executeBatchRename(renReq);
+                        setDailyMsg(res.message);
+                        setRenPreview(await api.previewBatchRename(renReq));
+                      })}
+                    >
+                      <span>⚡ 确认执行重命名 ({renPreview?.changedCount ?? 0} 项)</span>
+                    </button>
+                  </div>
+                </div>
+
+                {renPreview && (
+                  <div className="col" style={{ marginTop: 4 }}>
+                    <div className="row">
+                      <span className="badge b-gray">共匹配 {renPreview.totalMatched} 个文件</span>
+                      <span className="badge b-safe">将改名 {renPreview.changedCount} 项</span>
+                      {renPreview.conflictCount > 0 && (
+                        <span className="badge b-deep">⚠️ 检测到 {renPreview.conflictCount} 处冲突（已锁定禁止执行）</span>
+                      )}
+                      {renPreview.lastUndoSummary && (
+                        <span className="xs">上次可撤销记录：{renPreview.lastUndoSummary}</span>
+                      )}
+                    </div>
+                    <div className="samples" style={{ marginLeft: 0, maxHeight: 300 }}>
+                      {renPreview.rows.length === 0 ? (
+                        <div className="xs">该文件夹下未找到符合筛选条件的文件。</div>
+                      ) : (
+                        renPreview.rows.slice(0, 150).map((r) => (
+                          <div className="sample-row" key={r.oldPath} style={{ background: r.conflict ? "#fef2f2" : undefined }}>
+                            <span className="mono" style={{ flex: 1 }}>
+                              {r.relDir ? `[${r.relDir}] ` : ""}{r.oldName}
+                            </span>
+                            <span style={{ color: "#64748b", padding: "0 6px" }}>→</span>
+                            <span className="mono" style={{ flex: 1, fontWeight: r.changed ? 700 : 400, color: r.conflict ? "#b91c1c" : r.changed ? "#15803d" : "#64748b" }}>
+                              {r.newName}
+                              {r.conflict ? ` （❌ ${r.conflictReason}）` : !r.changed ? " （未变化）" : ""}
+                            </span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+
+            {dailySub === "sync" && (
+              <section className="card col">
+                <div>
+                  <div className="row">
+                    <ArrowRightLeft size={17} color="#2563eb" />
+                    <b style={{ fontSize: 15.5 }}>本机工作盘 ↔ 局域网 NAS（192.168.76.252）/ 移动硬盘「下班一键增量提资备份」</b>
+                    <span className="badge b-safe">单向安全增量 · 绝不误删目标盘 · 防旧图覆盖新图</span>
+                  </div>
+                  <div className="sub" style={{ marginTop: 3 }}>
+                    平时在本机固态盘高速画图，下班或阶段提资时一键同步至 NAS 或移动硬盘：<b>仅传输今日新增或修改过的图纸，自动跳过 <code>.dwl / ~$</code> 临时锁文件；若发现 NAS 上同事改的版本比你本地更新，自动保护跳过绝不覆盖！</b>
+                  </div>
+                </div>
+
+                {syncPairs.length > 0 && (
+                  <div className="col">
+                    <span className="xs">已保存的常用备份配对（点击即可载入）：</span>
+                    {syncPairs.map((sp) => (
+                      <div
+                        className="item-box row-sb"
+                        style={{ background: syncActiveId === sp.id ? "#eff6ff" : "#fff", cursor: "pointer" }}
+                        key={sp.id}
+                        onClick={() => {
+                          setSyncActiveId(sp.id);
+                          setSyncName(sp.name);
+                          setSyncSrc(sp.sourceDir);
+                          setSyncDst(sp.targetDir);
+                          setSyncSkipTemp(sp.skipTempLocks);
+                          setSyncPreview(null);
+                        }}
+                      >
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div className="row">
+                            <b>{sp.name}</b>
+                            {sp.lastSyncedAt && <span className="badge b-safe">最近备份：{sp.lastSyncedAt}</span>}
+                          </div>
+                          <div className="mono" style={{ marginTop: 2 }}>{sp.sourceDir}  →  {sp.targetDir}</div>
+                        </div>
+                        <button
+                          className="btn btn-o btn-s"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void runAct(`spRm_${sp.id}`, "移除备份配对失败", async () => {
+                              setSyncPairs(await api.removeSyncPair(sp.id));
+                              if (syncActiveId === sp.id) setSyncActiveId(null);
+                            });
+                          }}
+                        >
+                          移除
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="item-box col">
+                  <div className="row">
+                    <input
+                      className="inp"
+                      style={{ width: 240 }}
+                      placeholder="配对备注名（如：市政施工图→二院NAS）"
+                      value={syncName}
+                      onChange={(e) => setSyncName(e.target.value)}
+                    />
+                    <label className="row xs" style={{ cursor: "pointer" }}>
+                      <input type="checkbox" className="chk" checked={syncSkipTemp} onChange={(e) => setSyncSkipTemp(e.target.checked)} />
+                      <span>自动过滤 CAD/Office 打开状态临时锁文件 (.dwl / .ac$ / ~$)</span>
+                    </label>
+                  </div>
+                  <div className="row">
+                    <button className="btn btn-o btn-s" onClick={async () => {
+                      const d = await api.pickFoldersDialog();
+                      if (d[0]) { setSyncSrc(d[0]); setSyncPreview(null); }
+                    }}><FolderOpen size={13} /><span>选本机源目录…</span></button>
+                    <input className="inp" style={{ flex: 1 }} placeholder="源工作文件夹（例如 D:\正在画的项目\市政道路）" value={syncSrc} onChange={(e) => { setSyncSrc(e.target.value); setSyncPreview(null); }} />
+                  </div>
+                  <div className="row">
+                    <button className="btn btn-o btn-s" onClick={async () => {
+                      const d = await api.pickFoldersDialog();
+                      if (d[0]) { setSyncDst(d[0]); setSyncPreview(null); }
+                    }}><FolderOpen size={13} /><span>选目标备份夹…</span></button>
+                    <input className="inp" style={{ flex: 1 }} placeholder="目标备份文件夹（例如 \\192.168.76.252\部门共享\市政道路备份 或 E:\移动硬盘备份）" value={syncDst} onChange={(e) => { setSyncDst(e.target.value); setSyncPreview(null); }} />
+                  </div>
+                  <div className="row-sb" style={{ marginTop: 4 }}>
+                    <button
+                      className="btn btn-o btn-s"
+                      disabled={busy !== "" || !syncSrc.trim() || !syncDst.trim()}
+                      onClick={() => void runAct("syncSave", "保存常用备份配对失败", async () => {
+                        const list = await api.saveSyncPair({
+                          id: syncActiveId ?? "",
+                          name: syncName,
+                          sourceDir: syncSrc,
+                          targetDir: syncDst,
+                          skipTempLocks: syncSkipTemp,
+                          lastSyncedAt: null,
+                        });
+                        setSyncPairs(list);
+                        const last = list[list.length - 1];
+                        if (!syncActiveId && last) setSyncActiveId(last.id);
+                        setDailyMsg("已保存至常用增量备份配对列表，下次下班点一下即可直接增量同步！");
+                      })}
+                    >
+                      <Plus size={13} /><span>保存为常用配对</span>
+                    </button>
+                    <div className="row">
+                      <button
+                        className="btn btn-o"
+                        disabled={busy !== "" || !syncSrc.trim() || !syncDst.trim()}
+                        onClick={() => void runAct("syncPrev", "对比增量差异失败", async () => {
+                          setDailyMsg(null);
+                          setSyncPreview(await api.previewIncrementalSync(syncSrc, syncDst, syncSkipTemp));
+                        })}
+                      >
+                        <Search size={14} className={busy === "syncPrev" ? "spin" : ""} />
+                        <span>{busy === "syncPrev" ? "正在比对差异..." : "预览本次变动文件"}</span>
+                      </button>
+                      <button
+                        className="btn btn-p"
+                        disabled={busy !== "" || !syncSrc.trim() || !syncDst.trim()}
+                        onClick={() => void runAct("syncRun", "执行增量备份失败", async () => {
+                          setDailyMsg(null);
+                          const res = await api.executeIncrementalSync(syncActiveId, syncSrc, syncDst, syncSkipTemp);
+                          setDailyMsg(res.message);
+                          setSyncPairs(await api.getSyncPairs());
+                          setSyncPreview(await api.previewIncrementalSync(syncSrc, syncDst, syncSkipTemp));
+                        })}
+                      >
+                        <Zap size={14} />
+                        <span>{busy === "syncRun" ? "正在高速增量传输..." : "立即执行增量备份"}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {syncPreview && (
+                  <div className="col">
+                    <div className="row">
+                      <span className="badge b-safe">新增待传：{syncPreview.addCount} 项</span>
+                      <span className="badge b-info">修改更新待传：{syncPreview.updateCount} 项</span>
+                      <span className="badge b-gray">未改动秒跳过：{syncPreview.unchangedCount} 项</span>
+                      {syncPreview.skippedNewerOnTarget > 0 && (
+                        <span className="badge b-warn">🛡️ 目标盘版本更新已保护跳过：{syncPreview.skippedNewerOnTarget} 项</span>
+                      )}
+                      <span className="xs">本次仅需传输：<b>{fmtBytes(syncPreview.transferBytes)}</b></span>
+                    </div>
+                    {syncPreview.samples.length === 0 ? (
+                      <div className="banner bn-ok"><CheckCircle2 size={16} /><span>两边目录已完全同步一致，无需重复传输任何文件！</span></div>
+                    ) : (
+                      <div className="samples" style={{ marginLeft: 0, maxHeight: 240 }}>
+                        {syncPreview.samples.map((it) => (
+                          <div className="sample-row" key={it.relPath}>
+                            <span className="mono">{it.relPath}</span>
+                            <div className="row">
+                              <span className={`badge ${it.action === "add" ? "b-safe" : it.action === "update" ? "b-info" : "b-warn"}`}>
+                                {it.action === "add" ? "+ 新增备份" : it.action === "update" ? "↑ 更新覆盖" : "🛡️ 目标盘较新(跳过)"}
+                              </span>
+                              <span className="xs">{fmtBytes(it.sizeBytes)}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {dailySub === "search" && (
+              <section className="card col">
+                <div>
+                  <div className="row">
+                    <Search size={17} color="#2563eb" />
+                    <b style={{ fontSize: 15.5 }}>本机与局域网 NAS「毫秒级多关键词搜图 / 搜文档器」</b>
+                    <span className="badge b-safe">0 后台常驻索引 · Rust 多核实时并发检索</span>
+                  </div>
+                  <div className="sub" style={{ marginTop: 3 }}>
+                    告别 Windows 资源管理器漫长的绿条读盘！支持<b>空格分隔多个关键词组合匹配</b>（如输入 <code>桥梁 总平 dwg</code> 或 <code>审图 意见</code>），可同时检索本机各盘与 <code>192.168.76.252</code> 共享目录。
+                  </div>
+                </div>
+
+                <div className="row">
+                  <input
+                    className="inp"
+                    style={{ flex: 1, fontWeight: 600 }}
+                    placeholder="输入文件名关键词（多个词用空格隔开，例如：市政 施工图 或 合同 pdf）"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        void runAct("fastSearch", "检索失败", async () => {
+                          setSearchReport(await api.fastSearchFiles({ roots: searchRoots, query: searchQuery, category: searchCat, maxAgeDays: searchAge, limit: 150 }));
+                        });
+                      }
+                    }}
+                  />
+                  <select className="inp" value={searchCat} onChange={(e) => setSearchCat(e.target.value)}>
+                    <option value="all">全部格式</option>
+                    <option value="cad">CAD / BIM 图纸</option>
+                    <option value="pdf_doc">PDF / 版式文本</option>
+                    <option value="office">Office / WPS 文档</option>
+                    <option value="image">图片与素材</option>
+                    <option value="archive">压缩包</option>
+                  </select>
+                  <select className="inp" value={searchAge} onChange={(e) => setSearchAge(Number(e.target.value))}>
+                    <option value={0}>不限修改时间</option>
+                    <option value={1}>今天（24小时内）</option>
+                    <option value={7}>最近 7 天修改</option>
+                    <option value={30}>最近 30 天修改</option>
+                  </select>
+                  <button
+                    className="btn btn-p"
+                    disabled={busy !== ""}
+                    onClick={() => void runAct("fastSearch", "检索失败", async () => {
+                      setSearchReport(await api.fastSearchFiles({ roots: searchRoots, query: searchQuery, category: searchCat, maxAgeDays: searchAge, limit: 150 }));
+                    })}
+                  >
+                    <Search size={14} className={busy === "fastSearch" ? "spin" : ""} />
+                    <span>{busy === "fastSearch" ? "多核检索中..." : "立即极速搜索"}</span>
+                  </button>
+                </div>
+
+                <div className="item-box col">
+                  <div className="row-sb">
+                    <span className="xs">当前搜索范围（可添加本机盘符或 `\\192.168.76.252\共享目录`）：</span>
+                    <div className="row">
+                      <button className="btn btn-o btn-s" onClick={async () => {
+                        const dirs = await api.pickFoldersDialog();
+                        if (dirs.length) {
+                          setSearchRoots((prev) => {
+                            const next = [...prev];
+                            for (const d of dirs) if (!next.some((x) => x.toLowerCase() === d.toLowerCase())) next.push(d);
+                            return next;
+                          });
+                        }
+                      }}><FolderOpen size={12} /><span>添加目录…</span></button>
+                      <input
+                        className="inp"
+                        style={{ width: 250, padding: "4px 8px", fontSize: 12 }}
+                        placeholder="或粘贴 \\192.168.76.252\共享文件夹"
+                        value={searchRootInput}
+                        onChange={(e) => setSearchRootInput(e.target.value)}
+                      />
+                      <button className="btn btn-o btn-s" onClick={() => {
+                        const v = searchRootInput.trim();
+                        if (v && !searchRoots.some((x) => x.toLowerCase() === v.toLowerCase())) setSearchRoots([...searchRoots, v]);
+                        setSearchRootInput("");
+                      }}>添加</button>
+                    </div>
+                  </div>
+                  <div className="row">
+                    {searchRoots.map((r) => (
+                      <span className="badge b-gray" key={r} style={{ gap: 6, padding: "3px 9px" }}>
+                        <span>{r}</span>
+                        <b style={{ cursor: "pointer", color: "#b91c1c" }} onClick={() => setSearchRoots(searchRoots.filter((x) => x !== r))}>×</b>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                {searchReport && (
+                  <>
+                    <div className="row">
+                      <span className="badge b-safe">耗时 {searchReport.durationMs} ms · 遍历 {searchReport.scannedFiles} 个文件</span>
+                      <span className="badge b-info">命中 {searchReport.hits.length} 项{searchReport.truncated ? "（已按最新时间截取前 150 项）" : ""}</span>
+                    </div>
+                    {searchReport.hits.length === 0 ? (
+                      <div className="banner bn-info"><span>未找到匹配文件，请尝试减少关键词或检查上方搜索目录范围。</span></div>
+                    ) : (
+                      searchReport.hits.map((h) => (
+                        <div className="item-box row-sb" style={{ background: "#fff", padding: "8px 12px" }} key={h.path}>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div className="row">
+                              <b>{h.name}</b>
+                              <span className="badge b-gray">{fmtBytes(h.sizeBytes)}</span>
+                              <span className="xs">{fmtDateTime(h.modifiedTs)}</span>
+                            </div>
+                            <div className="mono">{h.path}</div>
+                          </div>
+                          <div className="row" style={{ flexShrink: 0 }}>
+                            <button className="btn btn-p btn-s" onClick={() => void api.openFileDefault(h.path).catch((e) => setErr(String(e)))}>
+                              <span>打开文件</span>
+                            </button>
+                            <button className="btn btn-o btn-s" onClick={() => api.openInExplorer(h.path)}>
+                              <FolderOpen size={13} /><span>定位</span>
+                            </button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </>
+                )}
+              </section>
+            )}
+
+            {dailySub === "net" && (
+              <>
+                <section className="card col">
+                  <div className="row-sb">
+                    <div style={{ flex: 1, minWidth: 260 }}>
+                      <div className="row">
+                        <Activity size={17} color="#2563eb" />
+                        <b style={{ fontSize: 15.5 }}>办公内网 / 局域网 NAS / 外网 DNS「1 秒全链路自检（含百兆网线降速排查）」</b>
+                      </div>
+                      <div className="sub" style={{ marginTop: 3 }}>
+                        自动排查「网线松动导致千兆网卡掉成 100Mbps 百兆（传 NAS 图纸慢 10 倍）→ 网关延迟 → 二院 NAS 445 端口与系统凭据 → DNS 解析」四大环节。
+                      </div>
+                    </div>
+                    <div className="row">
+                      <input
+                        className="inp"
+                        style={{ width: 170 }}
+                        placeholder="NAS IP (如 192.168.76.252)"
+                        value={nasDiagHost}
+                        onChange={(e) => setNasDiagHost(e.target.value)}
+                      />
+                      <button
+                        className="btn btn-p"
+                        disabled={busy !== ""}
+                        onClick={() => void runAct("netDiag", "网络自检失败", async () => {
+                          setNetDiag(await api.runNetworkDiagnostics(nasDiagHost));
+                        })}
+                      >
+                        <RefreshCw size={14} className={busy === "netDiag" ? "spin" : ""} />
+                        <span>{busy === "netDiag" ? "正在全链路体检..." : "立即全链路自检"}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {netDiag && (
+                    <>
+                      <div className={`banner ${netDiag.overallLevel === "ok" ? "bn-ok" : "bn-warn"}`}>
+                        <span><b>{netDiag.overallSummary}</b>（检测时间：{netDiag.checkedAt}）</span>
+                      </div>
+                      <div className="aid-grid">
+                        {netDiag.steps.map((st) => (
+                          <div
+                            className="item-box col"
+                            style={{ background: st.status === "ok" ? "#f0fdf4" : st.status === "warn" ? "#fffbeb" : "#fef2f2" }}
+                            key={st.id}
+                          >
+                            <div className="row-sb">
+                              <b>{st.title}</b>
+                              <span className={`badge ${st.status === "ok" ? "b-safe" : st.status === "warn" ? "b-warn" : "b-deep"}`}>
+                                {st.status === "ok" ? "✓ 正常" : st.status === "warn" ? "⚠️ 注意" : "❌ 阻断"}
+                                {st.latencyMs !== null ? ` · ${st.latencyMs}ms` : ""}
+                              </span>
+                            </div>
+                            <div className="sub">{st.summary}</div>
+                            <div className="xs">💡 {st.advice}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </section>
+
+                <section className="card col">
+                  <div className="row-sb">
+                    <div>
+                      <div className="row">
+                        <b style={{ fontSize: 15.5 }}>🏢 院内工位固定 IP ↔ 🚗 外出驻场自动获取 (DHCP) 方案收藏与一键切换</b>
+                        <span className="badge b-info">切换时自动请求管理员授权</span>
+                      </div>
+                      <div className="sub">外出前点击右侧「一键抓取当前工位 IP 保存为方案」，回院后点一下即可秒切回原工位固定 IP 与内网 DNS！</div>
+                    </div>
+                    {ipSwitch?.adapters.find((a) => a.isUp && a.ipv4) && (
+                      <button
+                        className="btn btn-o btn-s"
+                        disabled={busy !== ""}
+                        onClick={() => {
+                          const cur = ipSwitch.adapters.find((a) => a.isUp && a.ipv4)!;
+                          setIpDraft({
+                            id: "",
+                            name: cur.dhcpEnabled ? `${cur.name} 自动获取(DHCP)` : `二院工位固定IP (${cur.ipv4})`,
+                            adapterName: cur.name,
+                            dhcp: cur.dhcpEnabled,
+                            ip: cur.ipv4,
+                            subnetMask: cur.subnetMask || "255.255.255.0",
+                            gateway: cur.gateway,
+                            dns1: cur.dnsServers[0] || "",
+                            dns2: cur.dnsServers[1] || "",
+                          });
+                          setDailyMsg(`已将网卡「${cur.name}」当前配置填入下方表单，点击「保存方案」即可永久收藏！`);
+                        }}
+                      >
+                        <span>📸 一键抓取当前网卡 IP 填入表单</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {ipSwitch && ipSwitch.profiles.length > 0 && (
+                    <div className="aid-grid">
+                      {ipSwitch.profiles.map((pf) => (
+                        <div className="item-box row-sb" style={{ background: "#fff" }} key={pf.id}>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div className="row">
+                              <b>{pf.name}</b>
+                              <span className="badge b-gray">网卡：{pf.adapterName}</span>
+                              <span className={`badge ${pf.dhcp ? "b-safe" : "b-info"}`}>{pf.dhcp ? "DHCP 自动获取" : `静态 ${pf.ip}`}</span>
+                            </div>
+                            {!pf.dhcp && (
+                              <div className="xs" style={{ marginTop: 2 }}>
+                                掩码 {pf.subnetMask} · 网关 {pf.gateway || "无"} · DNS {pf.dns1 || "自动"}{pf.dns2 ? ` / ${pf.dns2}` : ""}
+                              </div>
+                            )}
+                          </div>
+                          <div className="row" style={{ flexShrink: 0 }}>
+                            <button
+                              className="btn btn-p btn-s"
+                              disabled={busy !== ""}
+                              onClick={() => void runAct(`ipAp_${pf.id}`, "切换网卡 IP 方案失败", async () => {
+                                const next = await api.applyIpProfile(pf.id);
+                                setIpSwitch(next);
+                                setNetDiag(await api.runNetworkDiagnostics(nasDiagHost));
+                                setDailyMsg(`已成功将网卡「${pf.adapterName}」切换至方案「${pf.name}」！`);
+                              })}
+                            >
+                              一键切换启用
+                            </button>
+                            <button
+                              className="btn btn-o btn-s"
+                              disabled={busy !== ""}
+                              onClick={() => void runAct(`ipDel_${pf.id}`, "删除方案失败", async () => {
+                                setIpSwitch(await api.deleteIpProfile(pf.id));
+                              })}
+                            >
+                              删除
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="item-box col">
+                    <div className="grid" style={{ marginTop: 0 }}>
+                      <div className="field">
+                        <label>方案名称</label>
+                        <input className="inp" placeholder="如：二院工位固定IP 或 外出自动DHCP" value={ipDraft.name} onChange={(e) => setIpDraft({ ...ipDraft, name: e.target.value })} />
+                      </div>
+                      <div className="field">
+                        <label>目标物理网卡</label>
+                        <select className="inp" value={ipDraft.adapterName} onChange={(e) => setIpDraft({ ...ipDraft, adapterName: e.target.value })}>
+                          <option value="">请选择网卡…</option>
+                          {ipSwitch?.adapters.map((a) => (
+                            <option key={a.name} value={a.name}>{a.name} ({a.ipv4 || "未连接"} · {a.description})</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label>IP 获取方式</label>
+                        <select className="inp" value={ipDraft.dhcp ? "dhcp" : "static"} onChange={(e) => setIpDraft({ ...ipDraft, dhcp: e.target.value === "dhcp" })}>
+                          <option value="static">固定静态 IPv4 地址 + DNS</option>
+                          <option value="dhcp">全自动获取 IP 与 DNS (DHCP)</option>
+                        </select>
+                      </div>
+                    </div>
+                    {!ipDraft.dhcp && (
+                      <div className="grid" style={{ marginTop: 6 }}>
+                        <div className="field">
+                          <label>IPv4 地址</label>
+                          <input className="inp" placeholder="如 192.168.76.88" value={ipDraft.ip} onChange={(e) => setIpDraft({ ...ipDraft, ip: e.target.value })} />
+                        </div>
+                        <div className="field">
+                          <label>子网掩码</label>
+                          <input className="inp" placeholder="255.255.255.0" value={ipDraft.subnetMask} onChange={(e) => setIpDraft({ ...ipDraft, subnetMask: e.target.value })} />
+                        </div>
+                        <div className="field">
+                          <label>默认网关</label>
+                          <input className="inp" placeholder="如 192.168.76.1" value={ipDraft.gateway} onChange={(e) => setIpDraft({ ...ipDraft, gateway: e.target.value })} />
+                        </div>
+                        <div className="field">
+                          <label>首选 DNS</label>
+                          <input className="inp" placeholder="如 223.5.5.5" value={ipDraft.dns1} onChange={(e) => setIpDraft({ ...ipDraft, dns1: e.target.value })} />
+                        </div>
+                        <div className="field">
+                          <label>备用 DNS（可选）</label>
+                          <input className="inp" placeholder="如 114.114.114.114" value={ipDraft.dns2} onChange={(e) => setIpDraft({ ...ipDraft, dns2: e.target.value })} />
+                        </div>
+                      </div>
+                    )}
+                    <div className="row" style={{ justifyContent: "flex-end", marginTop: 4 }}>
+                      <button
+                        className="btn btn-p btn-s"
+                        disabled={busy !== ""}
+                        onClick={() => void runAct("ipSave", "保存 IP 方案失败", async () => {
+                          setIpSwitch(await api.saveIpProfile(ipDraft));
+                          setIpDraft({ ...ipDraft, id: "", name: "" });
+                          setDailyMsg("已保存网卡 IP 切换方案！");
+                        })}
+                      >
+                        <Plus size={13} /><span>保存方案</span>
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              </>
+            )}
+
+            {dailySub === "gpu_card" && (
+              <>
+                <section className="card col">
+                  <div className="row-sb">
+                    <div style={{ flex: 1, minWidth: 260 }}>
+                      <div className="row">
+                        <Zap size={17} color="#2563eb" />
+                        <b style={{ fontSize: 15.5 }}>🎮 CAD / Revit / 三维渲染软件「高性能独立显卡强制直连绑定」</b>
+                        <span className="badge b-safe">免管理员 · 微软官方 DirectX 图形偏好</span>
+                      </div>
+                      <div className="sub" style={{ marginTop: 3 }}>
+                        防止双显卡电脑（核显 + NVIDIA/AMD 独显）把 AutoCAD、中望、天正、SketchUp 误分配给集成核显导致平移缩放巨图掉帧卡顿！
+                      </div>
+                      {gpuInfo && gpuInfo.detectedGpus.length > 0 && (
+                        <div className="tip">🖥️ 本机已识别显卡：{gpuInfo.detectedGpus.join("  |  ")}</div>
+                      )}
+                    </div>
+                    <div className="row">
+                      <button
+                        className="btn btn-o btn-s"
+                        disabled={busy !== ""}
+                        onClick={async () => {
+                          try {
+                            const fp = await api.pickFileDialog();
+                            if (fp) {
+                              await runAct("gpuAdd", "绑定高性能独显失败", async () => {
+                                setGpuInfo(await api.setAppHighPerfGpu(fp, true));
+                                setDailyMsg(`已将「${fp}」强制绑定至高性能独立显卡（重启该软件生效）！`);
+                              });
+                            }
+                          } catch (e) { setErr(String(e)); }
+                        }}
+                      >
+                        <Plus size={13} /><span>手动选入软件 .exe 绑定独显…</span>
+                      </button>
+                      {gpuInfo && gpuInfo.items.some((x) => !x.highPerfBound && x.existsOnDisk) && (
+                        <button
+                          className="btn btn-p btn-s"
+                          disabled={busy !== ""}
+                          onClick={() => void runAct("gpuAll", "一键绑定独显失败", async () => {
+                            setGpuInfo(await api.applyAllRecommendedGpu());
+                            setDailyMsg("已将检测到的全部设计/制图软件一键绑定至高性能独立显卡！");
+                          })}
+                        >
+                          <span>⚡ 一键全部绑定高性能独显</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {!gpuInfo || gpuInfo.items.length === 0 ? (
+                    <div className="xs">暂未在默认路径自动发现设计软件，可点击右上角「手动选入软件 .exe 绑定独显…」指定任意主程序。</div>
+                  ) : (
+                    gpuInfo.items.map((it) => (
+                      <div className="item-box row-sb" style={{ background: it.highPerfBound ? "#f0fdf4" : "#fff" }} key={it.exePath}>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div className="row">
+                            <b>{it.appLabel}</b>
+                            <span className="badge b-gray">{it.exeName}</span>
+                            <span className={`badge ${it.highPerfBound ? "b-safe" : "b-warn"}`}>
+                              {it.highPerfBound ? "🚀 已锁定高性能独显" : "系统默认（可能走核显）"}
+                            </span>
+                          </div>
+                          <div className="mono">{it.exePath}</div>
+                        </div>
+                        <button
+                          className={`btn btn-s ${it.highPerfBound ? "btn-o" : "btn-p"}`}
+                          disabled={busy !== ""}
+                          onClick={() => void runAct(`gpu_${it.exeName}`, "切换显卡绑定失败", async () => {
+                            setGpuInfo(await api.setAppHighPerfGpu(it.exePath, !it.highPerfBound));
+                          })}
+                        >
+                          {it.highPerfBound ? "恢复系统默认" : "绑定高性能独显"}
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </section>
+
+                <section className="card col">
+                  <div className="row-sb">
+                    <div>
+                      <div className="row">
+                        <b style={{ fontSize: 15.5 }}>📋 办公电脑软硬件报修配置名片（一键复制发企业微信给网管）</b>
+                        <span className="badge b-safe">免翻系统设置 · 1 秒汇总全套台账</span>
+                      </div>
+                      <div className="sub">电脑故障报修或资产登记时，一键复制完整的主机名、IP/MAC、系统版本、CPU/内存、双显卡驱动与各盘剩余容量。</div>
+                    </div>
+                    <div className="row">
+                      <button
+                        className="btn btn-o btn-s"
+                        disabled={busy !== ""}
+                        onClick={() => void runAct("cardRef", "刷新配置名片失败", async () => {
+                          setAssetCard(await api.getWorkstationAssetCard());
+                        })}
+                      >
+                        <RefreshCw size={13} className={busy === "cardRef" ? "spin" : ""} /><span>刷新配置</span>
+                      </button>
+                      {assetCard && (
+                        <button
+                          className="btn btn-p"
+                          onClick={() => void copyToClipboard(assetCard.formattedText, "已将本机完整报修配置名片复制到剪贴板，可直接 Ctrl+V 粘贴发给网管！")}
+                        >
+                          <span>📋 一键复制报修配置名片</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {assetCard && (
+                    <pre
+                      className="mono"
+                      style={{
+                        background: "#0f172a",
+                        color: "#f8fafc",
+                        padding: "13px 16px",
+                        borderRadius: 9,
+                        whiteSpace: "pre-wrap",
+                        lineHeight: 1.65,
+                        fontSize: 12.5,
+                      }}
+                    >
+                      {assetCard.formattedText}
+                    </pre>
                   )}
                 </section>
               </>

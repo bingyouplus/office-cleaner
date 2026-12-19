@@ -26,6 +26,12 @@ fn main() {
         }
         return;
     }
+    if let Some(pos) = args.iter().position(|a| a == "--apply-netprofile") {
+        if let Some(p) = args.get(pos + 1) {
+            office_cleaner_lib::run_silent_netprofile_apply(p);
+        }
+        return;
+    }
     if let Some(pos) = args.iter().position(|a| a == "--relaunch-after-update") {
         if let Some(pid_str) = args.get(pos + 1) {
             if let Ok(old_pid) = pid_str.parse::<u32>() {

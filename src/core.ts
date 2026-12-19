@@ -289,6 +289,94 @@ export interface FileAssocItem {
   health: "healthy" | "broken" | "hijacked" | "unassigned" | string;
   problemDetail: string; candidates: AssocCandidateApp[];
 }
+export interface RescueCandidateItem {
+  id: string; appKind: "cad" | "wps" | "office" | string; appLabel: string;
+  sourcePath: string; displayName: string; restoreExt: string;
+  sizeBytes: number; modifiedTs: number; ageLabel: string;
+}
+export interface RescueRestoreResult {
+  restoredPath: string; sizeBytes: number; message: string;
+}
+export interface BatchRenameRequest {
+  folderPath: string; includeSubdirs: boolean; extFilter: string;
+  findText: string; replaceText: string; stripCopySuffix: boolean;
+  prefix: string; suffix: string; numberMode: "none" | "prefix" | "suffix" | string;
+  numberStart: number; numberPad: number; numberSep: string;
+}
+export interface RenamePreviewRow {
+  oldPath: string; oldName: string; newPath: string; newName: string;
+  relDir: string; changed: boolean; conflict: boolean; conflictReason: string;
+}
+export interface BatchRenamePreview {
+  folderPath: string; totalMatched: number; changedCount: number; conflictCount: number;
+  canUndo: boolean; lastUndoSummary: string | null; rows: RenamePreviewRow[];
+}
+export interface BatchRenameResult {
+  renamedCount: number; canUndo: boolean; lastUndoSummary: string | null; message: string;
+}
+export interface ManifestExportResult {
+  csvPath: string; rowCount: number; totalBytes: number; message: string;
+}
+export interface SyncPair {
+  id: string; name: string; sourceDir: string; targetDir: string;
+  skipTempLocks: boolean; lastSyncedAt: string | null;
+}
+export interface SyncDiffItem {
+  relPath: string; action: "add" | "update" | "newer_on_target" | string;
+  sizeBytes: number; srcMtime: number; dstMtime: number;
+}
+export interface SyncPreviewReport {
+  sourceDir: string; targetDir: string; addCount: number; updateCount: number;
+  unchangedCount: number; skippedNewerOnTarget: number; transferBytes: number;
+  samples: SyncDiffItem[];
+}
+export interface SyncExecuteResult {
+  copiedFiles: number; copiedBytes: number; skippedNewerOnTarget: number;
+  durationMs: number; syncedAt: string; message: string;
+}
+export interface FastSearchRequest {
+  roots: string[]; query: string; category: string; maxAgeDays: number; limit: number;
+}
+export interface FastSearchHit {
+  path: string; name: string; parentDir: string; category: string;
+  sizeBytes: number; modifiedTs: number;
+}
+export interface FastSearchReport {
+  durationMs: number; scannedFiles: number; truncated: boolean; hits: FastSearchHit[];
+}
+export interface NetCheckStep {
+  id: string; title: string; status: "ok" | "warn" | "fail" | string;
+  latencyMs: number | null; summary: string; advice: string;
+}
+export interface NetAdapterInfo {
+  name: string; description: string; macAddress: string; ipv4: string;
+  subnetMask: string; gateway: string; dnsServers: string[];
+  dhcpEnabled: boolean; linkSpeedLabel: string; linkSpeedMbps: number;
+  isWireless: boolean; isUp: boolean;
+}
+export interface NetDiagReport {
+  checkedAt: string; nasHost: string; nasCredUser: string | null;
+  overallLevel: "ok" | "warn" | "fail" | string; overallSummary: string;
+  adapters: NetAdapterInfo[]; steps: NetCheckStep[];
+}
+export interface IpSwitchProfile {
+  id: string; name: string; adapterName: string; dhcp: boolean;
+  ip: string; subnetMask: string; gateway: string; dns1: string; dns2: string;
+}
+export interface IpSwitchOverview {
+  isElevated: boolean; adapters: NetAdapterInfo[]; profiles: IpSwitchProfile[];
+}
+export interface GpuBindingItem {
+  exePath: string; exeName: string; appLabel: string; highPerfBound: boolean; existsOnDisk: boolean;
+}
+export interface GpuBindingOverview {
+  detectedGpus: string[]; hasDualGpu: boolean; items: GpuBindingItem[];
+}
+export interface WorkstationAssetCard {
+  generatedAt: string; hostname: string; username: string; osVersion: string;
+  uptimeLabel: string; cpuModel: string; ramSummary: string;
+  gpus: string[]; networkSummary: string[]; disksSummary: string[]; formattedText: string;
+}
 
 let onAuthDenied: (() => void) | null = null;
 export const bindAuthGuard = (cb: () => void) => { onAuthDenied = cb; };
@@ -396,6 +484,36 @@ export const api = {
   diagnoseFileAssociations: () => call<FileAssocItem[]>("diagnose_file_associations"),
   repairFileAssociation: (ext: string, targetExe: string) => call<FileAssocItem[]>("repair_file_association", { ext, targetExe }),
   openDefaultAppsPanel: (ext: string) => call<void>("open_default_apps_panel", { ext }),
+  openFileDefault: (path: string) => call<void>("open_file_default", { path }),
+  scanUnsavedRescues: (maxAgeDays: number) => call<RescueCandidateItem[]>("scan_unsaved_rescues", { maxAgeDays }),
+  restoreRescueFile: (sourcePath: string, restoreExt: string) =>
+    call<RescueRestoreResult>("restore_rescue_file", { sourcePath, restoreExt }),
+  previewBatchRename: (request: BatchRenameRequest) =>
+    call<BatchRenamePreview>("preview_batch_rename", { request }),
+  executeBatchRename: (request: BatchRenameRequest) =>
+    call<BatchRenameResult>("execute_batch_rename", { request }),
+  undoLastBatchRename: () => call<BatchRenameResult>("undo_last_batch_rename"),
+  exportFolderManifestCsv: (folderPath: string, includeSubdirs: boolean) =>
+    call<ManifestExportResult>("export_folder_manifest_csv", { folderPath, includeSubdirs }),
+  getSyncPairs: () => call<SyncPair[]>("get_sync_pairs"),
+  saveSyncPair: (pair: SyncPair) => call<SyncPair[]>("save_sync_pair", { pair }),
+  removeSyncPair: (id: string) => call<SyncPair[]>("remove_sync_pair", { id }),
+  previewIncrementalSync: (sourceDir: string, targetDir: string, skipTempLocks: boolean) =>
+    call<SyncPreviewReport>("preview_incremental_sync", { sourceDir, targetDir, skipTempLocks }),
+  executeIncrementalSync: (pairId: string | null, sourceDir: string, targetDir: string, skipTempLocks: boolean) =>
+    call<SyncExecuteResult>("execute_incremental_sync", { pairId, sourceDir, targetDir, skipTempLocks }),
+  getDefaultSearchRoots: () => call<string[]>("get_default_search_roots"),
+  fastSearchFiles: (request: FastSearchRequest) => call<FastSearchReport>("fast_search_files", { request }),
+  runNetworkDiagnostics: (nasHost: string) => call<NetDiagReport>("run_network_diagnostics", { nasHost }),
+  getIpSwitchOverview: () => call<IpSwitchOverview>("get_ip_switch_overview"),
+  saveIpProfile: (profile: IpSwitchProfile) => call<IpSwitchOverview>("save_ip_profile", { profile }),
+  deleteIpProfile: (id: string) => call<IpSwitchOverview>("delete_ip_profile", { id }),
+  applyIpProfile: (profileId: string) => call<IpSwitchOverview>("apply_ip_profile", { profileId }),
+  getGpuBindings: () => call<GpuBindingOverview>("get_gpu_bindings"),
+  setAppHighPerfGpu: (exePath: string, enableHighPerf: boolean) =>
+    call<GpuBindingOverview>("set_app_high_perf_gpu", { exePath, enableHighPerf }),
+  applyAllRecommendedGpu: () => call<GpuBindingOverview>("apply_all_recommended_gpu"),
+  getWorkstationAssetCard: () => call<WorkstationAssetCard>("get_workstation_asset_card"),
 };
 
 export function fmtBytes(b: number): string {
